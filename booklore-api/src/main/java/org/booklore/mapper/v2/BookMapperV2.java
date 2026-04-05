@@ -1,5 +1,6 @@
 package org.booklore.mapper.v2;
 
+import org.booklore.mapper.ComicMetadataMapper;
 import org.booklore.mapper.ShelfMapper;
 import org.booklore.model.dto.*;
 import org.booklore.model.entity.*;
@@ -15,7 +16,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-@Mapper(componentModel = "spring", uses = ShelfMapper.class, unmappedTargetPolicy = ReportingPolicy.IGNORE)
+@Mapper(componentModel = "spring", uses = {ShelfMapper.class, ComicMetadataMapper.class}, unmappedTargetPolicy = ReportingPolicy.IGNORE)
 public interface BookMapperV2 {
 
     @Mapping(source = "library.id", target = "libraryId")
@@ -28,6 +29,7 @@ public interface BookMapperV2 {
     Book toDTO(BookEntity bookEntity);
 
     @Named("mapMetadata")
+    @Mapping(target = "description", ignore = true)
     @Mapping(target = "authors", source = "authors", qualifiedByName = "mapAuthors")
     @Mapping(target = "categories", source = "categories", qualifiedByName = "mapCategories")
     @Mapping(target = "moods", source = "moods", qualifiedByName = "mapMoods")
@@ -86,9 +88,9 @@ public interface BookMapperV2 {
     }
 
     @Named("mapAuthors")
-    default Set<String> mapAuthors(Set<AuthorEntity> authors) {
-        return authors == null ? Set.of() :
-                authors.stream().map(AuthorEntity::getName).collect(Collectors.toSet());
+    default List<String> mapAuthors(List<AuthorEntity> authors) {
+        return authors == null ? List.of() :
+                authors.stream().map(AuthorEntity::getName).toList();
     }
 
     @Named("mapCategories")

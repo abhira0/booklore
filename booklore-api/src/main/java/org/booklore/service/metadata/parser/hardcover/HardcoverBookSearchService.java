@@ -2,7 +2,6 @@ package org.booklore.service.metadata.parser.hardcover;
 
 import org.booklore.service.appsettings.AppSettingService;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
@@ -27,12 +26,81 @@ public class HardcoverBookSearchService {
     private final AtomicLong lastRequestTime = new AtomicLong(0);
     private final AtomicLong successCount = new AtomicLong(0);
 
-    @Autowired
     public HardcoverBookSearchService(AppSettingService appSettingService) {
         this.appSettingService = appSettingService;
         this.restClient = RestClient.builder()
                 .baseUrl("https://api.hardcover.app/v1/graphql")
                 .build();
+    }
+
+    public List<GraphQLResponse.BookWithEditions> searchBookByIsbn(String isbn) {
+        String apiToken = getApiToken();
+        if (apiToken == null) {
+            return Collections.emptyList();
+        }
+
+        GraphQLRequest body = new GraphQLRequest();
+        body.setQuery("""
+                query BookSearchByIsbn($isbn: String!) {
+                    books(
+                        where: {editions: {_or: [{isbn_13: {_eq: $isbn}}, {isbn_10: {_eq: $isbn}}]}}
+                    ) {
+                        id
+                        slug
+                        title
+                        subtitle
+                        description
+                        cached_contributors
+                        featured_book_series {
+                          series {
+                            name
+                            books_count
+                            primary_books_count
+                          }
+                          position
+                        }
+                        rating
+                        ratings_count
+                        reviews_count
+                        pages
+                        release_date
+                        release_year
+                        image {
+                          url
+                        }
+                        cached_tags
+                        editions(where: {_or: [{isbn_13: {_eq: $isbn}}, {isbn_10: {_eq: $isbn}}]}) {
+                          id
+                          title
+                          subtitle
+                          cached_contributors
+                          pages
+                          release_date
+                          release_year
+                          image {
+                            url
+                          }
+                          publisher {
+                            name
+                          }
+                          isbn_10
+                          isbn_13
+                          language {
+                            code2
+                          }
+                        }
+                      }
+                    }""");
+        body.setVariables(java.util.Map.of("isbn", isbn));
+
+        GraphQLResponse response = executeRequest(body, GraphQLResponse.class, apiToken);
+        if (response == null || response.getData() == null ||
+                response.getData().getBooks() == null ||
+                response.getData().getBooks().isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        return response.getData().getBooks();
     }
 
     public List<GraphQLResponse.Hit> searchBooks(String query) {
@@ -46,7 +114,7 @@ public class HardcoverBookSearchService {
         }
 
         int sanitizedPerPage = Math.min(Math.max(perPage, 1), 100);
-        
+
         GraphQLRequest body = new GraphQLRequest();
         body.setQuery("query BookSearch($q: String!, $limit: Int!) { search(query: $q, query_type: \"Book\", per_page: $limit, page: 1) { results } }");
         body.setVariables(java.util.Map.of("q", query, "limit", sanitizedPerPage));

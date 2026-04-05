@@ -5,28 +5,27 @@ import org.booklore.exception.APIException;
 import org.booklore.exception.ApiError;
 import org.booklore.mapper.AdditionalFileMapper;
 import org.booklore.model.dto.BookFile;
+import org.booklore.model.dto.BookMetadata;
 import org.booklore.model.dto.settings.AppSettings;
-import org.booklore.model.entity.BookFileEntity;
 import org.booklore.model.entity.BookEntity;
+import org.booklore.model.entity.BookFileEntity;
 import org.booklore.model.entity.LibraryEntity;
 import org.booklore.model.entity.LibraryPathEntity;
+import org.booklore.model.enums.BookFileExtension;
 import org.booklore.model.enums.BookFileType;
 import org.booklore.repository.BookAdditionalFileRepository;
 import org.booklore.repository.BookRepository;
 import org.booklore.repository.LibraryRepository;
-import org.booklore.service.file.FileFingerprint;
 import org.booklore.service.appsettings.AppSettingService;
+import org.booklore.service.file.FileFingerprint;
 import org.booklore.service.file.FileMovingHelper;
-import org.booklore.model.dto.BookMetadata;
-import org.booklore.model.enums.BookFileExtension;
 import org.booklore.service.metadata.extractor.MetadataExtractorFactory;
+import org.booklore.service.audit.AuditService;
 import org.booklore.service.monitoring.MonitoringRegistrationService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.MockitoAnnotations;
@@ -37,19 +36,16 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
-import java.util.LinkedHashSet;
-import java.util.List;
-import java.util.Optional;
-import java.util.Set;
+import java.util.*;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.mockito.Mockito.*;
 
 class FileUploadServiceTest {
 
-    public static final Set<String> LONG_AUTHOR_LIST = new LinkedHashSet<>(List.of(
+    public static final List<String> LONG_AUTHOR_LIST = new ArrayList<>(List.of(
         "梁思成", "叶嘉莹", "厉以宁", "萧乾", "冯友兰", "费孝通", "李济", "侯仁之", "汤一介", "温源宁",
         "胡适", "吴青", "李照国", "蒋梦麟", "汪荣祖", "邢玉瑞", "《中华思想文化术语》编委会",
         "北京大学政策法规研究室", "（美）艾恺（Guy S. Alitto）", "顾毓琇", "陈从周",
@@ -76,6 +72,8 @@ class FileUploadServiceTest {
 
     @Mock
     MonitoringRegistrationService monitoringRegistrationService;
+    @Mock
+    AuditService auditService;
 
     AppProperties appProperties;
     FileUploadService service;
@@ -93,7 +91,7 @@ class FileUploadServiceTest {
 
         service = new FileUploadService(
                 libraryRepository, bookRepository, bookAdditionalFileRepository,
-                appSettingService, appProperties, metadataExtractorFactory, additionalFileMapper, fileMovingHelper, monitoringRegistrationService
+                appSettingService, appProperties, metadataExtractorFactory, additionalFileMapper, fileMovingHelper, monitoringRegistrationService, auditService
         );
     }
 
@@ -131,7 +129,7 @@ class FileUploadServiceTest {
                 .isThrownBy(() -> service.uploadFileBookDrop(file))
                 .satisfies(ex -> {
                     assertThat(ex.getStatus()).isEqualTo(ApiError.INVALID_FILE_FORMAT.getStatus());
-                    assertThat(ex.getMessage()).contains("Invalid file format, only pdf and epub are supported");
+                    assertThat(ex.getMessage()).contains("Invalid file format");
                 });
     }
 
@@ -241,7 +239,7 @@ class FileUploadServiceTest {
         primaryFile.setBookType(BookFileType.EPUB);
         book.setBookFiles(new ArrayList<>(List.of(primaryFile)));
 
-        when(bookRepository.findById(bookId)).thenReturn(Optional.of(book));
+        when(bookRepository.findByIdWithBookFiles(bookId)).thenReturn(Optional.of(book));
 
         try (MockedStatic<FileFingerprint> fp = mockStatic(FileFingerprint.class)) {
             fp.when(() -> FileFingerprint.generateHash(any())).thenReturn("hash-123");
@@ -284,7 +282,7 @@ class FileUploadServiceTest {
         primaryFile.setBookType(BookFileType.EPUB);
         book.setBookFiles(new ArrayList<>(List.of(primaryFile)));
 
-        when(bookRepository.findById(bookId)).thenReturn(Optional.of(book));
+        when(bookRepository.findByIdWithBookFiles(bookId)).thenReturn(Optional.of(book));
 
         try (MockedStatic<FileFingerprint> fp = mockStatic(FileFingerprint.class)) {
             fp.when(() -> FileFingerprint.generateHash(any())).thenReturn("dup-hash");
@@ -360,7 +358,7 @@ class FileUploadServiceTest {
         book.setBookFiles(new ArrayList<>(List.of(primaryFile)));
         book.getPrimaryBookFile().setFileSubPath(".");
 
-        when(bookRepository.findById(bookId)).thenReturn(Optional.of(book));
+        when(bookRepository.findByIdWithBookFiles(bookId)).thenReturn(Optional.of(book));
         when(bookAdditionalFileRepository.save(any(BookFileEntity.class))).thenAnswer(inv -> inv.getArgument(0));
         when(additionalFileMapper.toAdditionalFile(any(BookFileEntity.class))).thenReturn(mock(BookFile.class));
 

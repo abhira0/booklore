@@ -1,27 +1,29 @@
 package org.booklore.service.upload;
 
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.booklore.config.AppProperties;
 import org.booklore.exception.ApiError;
 import org.booklore.mapper.AdditionalFileMapper;
-import org.booklore.model.dto.BookFile;
 import org.booklore.model.dto.Book;
+import org.booklore.model.dto.BookFile;
 import org.booklore.model.dto.BookMetadata;
-import org.booklore.model.entity.BookFileEntity;
 import org.booklore.model.entity.BookEntity;
+import org.booklore.model.entity.BookFileEntity;
 import org.booklore.model.entity.LibraryEntity;
 import org.booklore.model.entity.LibraryPathEntity;
-import org.booklore.model.enums.BookFileType;
 import org.booklore.model.enums.BookFileExtension;
+import org.booklore.model.enums.BookFileType;
 import org.booklore.repository.BookAdditionalFileRepository;
 import org.booklore.repository.BookRepository;
 import org.booklore.repository.LibraryRepository;
-import org.booklore.service.file.FileFingerprint;
 import org.booklore.service.appsettings.AppSettingService;
+import org.booklore.service.file.FileFingerprint;
 import org.booklore.service.file.FileMovingHelper;
-import org.booklore.service.monitoring.MonitoringRegistrationService;
 import org.booklore.service.metadata.extractor.MetadataExtractorFactory;
+import org.booklore.service.monitoring.MonitoringRegistrationService;
 import org.booklore.util.PathPatternResolver;
-import lombok.RequiredArgsConstructor;
+import org.springframework.util.StringUtils;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -34,6 +36,8 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.time.Instant;
 import java.util.Optional;
+import org.booklore.model.enums.AuditAction;
+import org.booklore.service.audit.AuditService;
 
 @RequiredArgsConstructor
 @Service
@@ -54,7 +58,9 @@ public class FileUploadService {
     private final AdditionalFileMapper additionalFileMapper;
     private final FileMovingHelper fileMovingHelper;
     private final MonitoringRegistrationService monitoringRegistrationService;
+    private final AuditService auditService;
 
+    @Transactional
     public void uploadFile(MultipartFile file, long libraryId, long pathId) {
         validateFile(file);
 
@@ -78,6 +84,7 @@ public class FileUploadService {
             moveFileToFinalLocation(tempPath, finalPath);
 
             log.info("File uploaded to final location: {}", finalPath);
+            auditService.log(AuditAction.BOOK_UPLOADED, "Library", libraryId, "Uploaded file: " + originalFileName);
 
         } catch (IOException e) {
             log.error("Failed to upload file: {}", originalFileName, e);
@@ -111,11 +118,13 @@ public class FileUploadService {
             final String fileSubPath;
             final BookFileType effectiveBookType;
 
-            // Handle physical books that are getting their first file
-            if (wasPhysicalBook) {
-                // Physical book - determine library path and subpath
-                LibraryPathEntity libraryPath = determineLibraryPathForPhysicalBook(book);
-                book.setLibraryPath(libraryPath);
+            // Handle physical books or books that lost all their files
+            if (wasPhysicalBook || book.getPrimaryBookFile() == null) {
+                LibraryPathEntity libraryPath = book.getLibraryPath();
+                if (libraryPath == null) {
+                    libraryPath = determineLibraryPathForPhysicalBook(book);
+                    book.setLibraryPath(libraryPath);
+                }
 
                 String pattern = fileMovingHelper.getFileNamingPattern(book.getLibrary());
                 String resolvedRelativePath = PathPatternResolver.resolvePattern(book.getMetadata(), pattern, sanitizedFileName);
@@ -155,13 +164,6 @@ public class FileUploadService {
 
             final BookFileEntity entity = createAdditionalFileEntityWithSubPath(book, finalFileName, fileSubPath, isBook, effectiveBookType, file.getSize(), fileHash, description);
             final BookFileEntity savedEntity = additionalFileRepository.save(entity);
-
-            // Promote physical book to digital if this is a book file
-            if (wasPhysicalBook && isBook) {
-                book.setIsPhysical(false);
-                bookRepository.save(book);
-                log.info("Physical book {} promoted to digital book after file upload", bookId);
-            }
 
             return additionalFileMapper.toAdditionalFile(savedEntity);
 
@@ -249,7 +251,7 @@ public class FileUploadService {
     }
 
     private BookEntity findBookById(Long bookId) {
-        return bookRepository.findById(bookId)
+        return bookRepository.findByIdWithBookFiles(bookId)
                 .orElseThrow(() -> new IllegalArgumentException("Book not found with id: " + bookId));
     }
 
@@ -258,7 +260,13 @@ public class FileUploadService {
         if (originalFileName == null) {
             throw new IllegalArgumentException("File must have a name");
         }
-        return originalFileName;
+        // Prevent Path Traversal by extracting only the base file name
+        String cleanPath = StringUtils.cleanPath(originalFileName);
+        String baseFileName = StringUtils.getFilename(cleanPath);
+        if (baseFileName == null || baseFileName.isEmpty() || baseFileName.equals("..")) {
+            throw new IllegalArgumentException("Invalid filename");
+        }
+        return baseFileName;
     }
 
     private BookFileExtension getFileExtension(String fileName) {

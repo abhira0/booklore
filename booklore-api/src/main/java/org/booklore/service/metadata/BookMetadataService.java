@@ -1,5 +1,7 @@
 package org.booklore.service.metadata;
 
+import lombok.AllArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.booklore.exception.ApiError;
 import org.booklore.mapper.BookMapper;
 import org.booklore.mapper.BookMetadataMapper;
@@ -14,19 +16,20 @@ import org.booklore.model.dto.request.FetchMetadataRequest;
 import org.booklore.model.dto.request.ToggleAllLockRequest;
 import org.booklore.model.entity.BookEntity;
 import org.booklore.model.entity.BookMetadataEntity;
-import org.booklore.model.enums.BookFileType;
-import org.booklore.model.enums.Lock;
-import org.booklore.model.enums.MetadataProvider;
+import org.booklore.model.enums.*;
 import org.booklore.model.websocket.Topic;
 import org.booklore.repository.BookMetadataRepository;
 import org.booklore.repository.BookRepository;
 import org.booklore.service.NotificationService;
+import org.booklore.service.audit.AuditService;
 import org.booklore.service.book.BookQueryService;
 import org.booklore.service.metadata.extractor.CbxMetadataExtractor;
+import org.booklore.service.metadata.extractor.MetadataExtractorFactory;
 import org.booklore.service.metadata.parser.BookParser;
+import org.booklore.service.metadata.parser.DetailedMetadataProvider;
+import org.booklore.service.appsettings.AppSettingService;
+import org.booklore.model.dto.request.MetadataRefreshOptions;
 import org.booklore.util.FileUtils;
-import lombok.AllArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -36,12 +39,13 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import org.booklore.model.dto.request.IsbnLookupRequest;
+
 import java.io.File;
 import java.lang.reflect.Method;
-import java.util.Collections;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Slf4j
 @Service
@@ -55,14 +59,18 @@ public class BookMetadataService {
     private final NotificationService notificationService;
     private final BookMetadataRepository bookMetadataRepository;
     private final BookQueryService bookQueryService;
+    private final AuditService auditService;
     private final Map<MetadataProvider, BookParser> parserMap;
     private final CbxMetadataExtractor cbxMetadataExtractor;
+    private final MetadataExtractorFactory metadataExtractorFactory;
     private final MetadataClearFlagsMapper metadataClearFlagsMapper;
     private final PlatformTransactionManager transactionManager;
+    private final AppSettingService appSettingService;
 
 
+    @Transactional(readOnly = true)
     public Flux<BookMetadata> getProspectiveMetadataListForBookId(long bookId, FetchMetadataRequest request) {
-        BookEntity bookEntity = bookRepository.findById(bookId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
+        BookEntity bookEntity = bookRepository.findByIdWithBookFiles(bookId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
         Book book = bookMapper.toBook(bookEntity);
 
         return Flux.fromIterable(request.getProviders())
@@ -81,6 +89,60 @@ public class BookMetadataService {
         return getParser(provider).fetchMetadata(book, request);
     }
 
+
+    public BookMetadata lookupByIsbn(IsbnLookupRequest request) {
+        List<MetadataProvider> providers = deriveProviderChainFromSettings();
+
+        FetchMetadataRequest fetchRequest = FetchMetadataRequest.builder()
+                .isbn(request.getIsbn())
+                .providers(providers)
+                .build();
+
+        Book emptyBook = Book.builder().build();
+
+        for (MetadataProvider provider : providers) {
+            try {
+                List<BookMetadata> results = fetchMetadataListFromAProvider(provider, emptyBook, fetchRequest);
+                if (results != null && !results.isEmpty()) {
+                    return results.getFirst();
+                }
+            } catch (Exception e) {
+                log.warn("ISBN lookup failed for provider {}: {}", provider, e.getMessage());
+            }
+        }
+        return null;
+    }
+
+    private List<MetadataProvider> deriveProviderChainFromSettings() {
+        try {
+            MetadataRefreshOptions options = appSettingService.getAppSettings().getDefaultMetadataRefreshOptions();
+            if (options != null && options.getFieldOptions() != null) {
+                MetadataRefreshOptions.FieldProvider titleProvider = options.getFieldOptions().getTitle();
+                if (titleProvider != null) {
+                    List<MetadataProvider> chain = Stream.of(
+                                    titleProvider.getP1(), titleProvider.getP2(),
+                                    titleProvider.getP3(), titleProvider.getP4())
+                            .filter(Objects::nonNull)
+                            .distinct()
+                            .toList();
+                    if (!chain.isEmpty()) {
+                        return chain;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Failed to derive provider chain from settings, falling back to default: {}", e.getMessage());
+        }
+        return List.of(MetadataProvider.Google);
+    }
+
+    public BookMetadata getDetailedProviderMetadata(MetadataProvider provider, String providerItemId) {
+        BookParser parser = getParser(provider);
+        if (parser instanceof DetailedMetadataProvider detailedProvider) {
+            return detailedProvider.fetchDetailedMetadata(providerItemId);
+        }
+        return null;
+    }
 
     private BookParser getParser(MetadataProvider provider) {
         BookParser parser = parserMap.get(provider);
@@ -129,13 +191,43 @@ public class BookMetadataService {
 
     public BookMetadata getComicInfoMetadata(long bookId) {
         log.info("Extracting ComicInfo metadata for book ID: {}", bookId);
-        BookEntity bookEntity = bookRepository.findById(bookId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
+        BookEntity bookEntity = bookRepository.findByIdWithBookFiles(bookId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
         var primaryFile = bookEntity.getPrimaryBookFile();
         if (primaryFile == null || primaryFile.getBookType() != BookFileType.CBX) {
             log.info("Unsupported operation for book ID {} - no file or not CBX type", bookId);
             return null;
         }
-        return cbxMetadataExtractor.extractMetadata(new File(FileUtils.getBookFullPath(bookEntity)));
+        return cbxMetadataExtractor.extractMetadata(FileUtils.getBookFullPath(bookEntity).toFile());
+    }
+
+    public BookMetadata getFileMetadata(long bookId) {
+        log.info("Extracting file metadata for book ID: {}", bookId);
+        BookEntity bookEntity = bookRepository.findById(bookId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
+        var primaryFile = bookEntity.getPrimaryBookFile();
+        if (primaryFile == null) {
+            throw ApiError.GENERIC_BAD_REQUEST.createException("Book has no file to extract metadata from");
+        }
+        return metadataExtractorFactory.extractMetadata(primaryFile.getBookType(), FileUtils.getBookFullPath(bookEntity).toFile());
+    }
+
+    @Transactional
+    public BookMetadata updateMetadata(long bookId, MetadataUpdateWrapper wrapper, boolean mergeCategories) {
+        BookEntity bookEntity = bookRepository.findByIdFull(bookId)
+                .orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
+
+        MetadataUpdateContext context = MetadataUpdateContext.builder()
+                .bookEntity(bookEntity)
+                .metadataUpdateWrapper(wrapper)
+                .updateThumbnail(true)
+                .mergeCategories(mergeCategories)
+                .replaceMode(MetadataReplaceMode.REPLACE_ALL)
+                .mergeMoods(false)
+                .mergeTags(false)
+                .build();
+
+        bookMetadataUpdater.setBookMetadata(context);
+        auditService.log(AuditAction.METADATA_UPDATED, "Book", bookId, "Updated metadata for book: " + bookEntity.getMetadata().getTitle());
+        return bookMetadataMapper.toBookMetadata(bookEntity.getMetadata(), true);
     }
 
     @Transactional
@@ -169,7 +261,7 @@ public class BookMetadataService {
         TransactionTemplate transactionTemplate = new TransactionTemplate(transactionManager);
         transactionTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         transactionTemplate.execute(status -> {
-            BookEntity book = bookRepository.findByIdWithBookFiles(bookId).orElse(null);
+            BookEntity book = bookRepository.findByIdFull(bookId).orElse(null);
             if (book == null) {
                 log.warn("Book not found for metadata update: {}", bookId);
                 return null;
@@ -188,7 +280,7 @@ public class BookMetadataService {
                     .build();
 
             bookMetadataUpdater.setBookMetadata(context);
-            notificationService.sendMessage(Topic.BOOK_UPDATE, bookMapper.toBook(book));
+            notificationService.sendMessage(Topic.BOOK_UPDATE, bookMapper.toBookWithDescription(book, true));
             return null;
         });
     }

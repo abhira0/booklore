@@ -12,8 +12,11 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 @UtilityClass
 @Slf4j
@@ -21,27 +24,18 @@ public class FileUtils {
 
     private final String FILE_NOT_FOUND_MESSAGE = "File does not exist: ";
 
-    public String getBookFullPath(BookEntity bookEntity) {
+    public Path getBookFullPath(BookEntity bookEntity) {
         BookFileEntity bookFile = bookEntity.getPrimaryBookFile();
-        if (bookFile == null || bookEntity.getLibraryPath() == null) {
-            return null;
-        }
-
-        return Path.of(bookEntity.getLibraryPath().getPath(), bookFile.getFileSubPath(), bookFile.getFileName())
-                .normalize()
-                .toString()
-                .replace("\\", "/");
+        return getBookFullPath(bookEntity, bookFile);
     }
 
-    public String getBookFullPath(BookEntity bookEntity, BookFileEntity bookFile) {
+    public Path getBookFullPath(BookEntity bookEntity, BookFileEntity bookFile) {
         if (bookFile == null || bookEntity.getLibraryPath() == null) {
             return null;
         }
 
         return Path.of(bookEntity.getLibraryPath().getPath(), bookFile.getFileSubPath(), bookFile.getFileName())
-                .normalize()
-                .toString()
-                .replace("\\", "/");
+                .normalize();
     }
 
     public String getBookFullPath(Book book) {
@@ -57,7 +51,7 @@ public class FileUtils {
     }
 
     public Long getFileSizeInKb(BookEntity bookEntity) {
-        Path filePath = Path.of(getBookFullPath(bookEntity));
+        Path filePath = getBookFullPath(bookEntity);
         return getFileSizeInKb(filePath);
     }
 
@@ -75,6 +69,21 @@ public class FileUtils {
     }
 
     /**
+     * Get last modified time of the file in milliseconds since the
+     * epoch (00:00:00 GMT, January 1, 1970).
+     * @param filePath the path to the file
+     * @return milliseconds since the epoch, or null if an I/O error occurs
+     */
+    public Long getFileLastModified(Path filePath) {
+        try {
+            return Files.getLastModifiedTime(filePath).toMillis();
+        } catch (IOException e) {
+            log.error("Failed to get last modified for path [{}]: {}", filePath, e.getMessage(), e);
+            return null;
+        }
+    }
+
+    /**
      * Calculate total size of all files in a folder (for folder-based audiobooks).
      */
     public Long getFolderSizeInKb(Path folderPath) {
@@ -83,16 +92,19 @@ public class FileUtils {
                 log.warn("Folder does not exist or is not a directory: {}", folderPath.toAbsolutePath());
                 return null;
             }
-            long totalBytes = Files.walk(folderPath)
-                    .filter(Files::isRegularFile)
-                    .mapToLong(p -> {
-                        try {
-                            return Files.size(p);
-                        } catch (IOException e) {
-                            return 0L;
-                        }
-                    })
-                    .sum();
+            long totalBytes;
+            try (var files = Files.walk(folderPath)) {
+                totalBytes = files
+                        .filter(Files::isRegularFile)
+                        .mapToLong(p -> {
+                            try {
+                                return Files.size(p);
+                            } catch (IOException e) {
+                                return 0L;
+                            }
+                        })
+                        .sum();
+            }
             return totalBytes / 1024;
         } catch (IOException e) {
             log.error("Failed to get folder size for path [{}]: {}", folderPath, e.getMessage(), e);
@@ -108,13 +120,42 @@ public class FileUtils {
             if (!Files.exists(folderPath) || !Files.isDirectory(folderPath)) {
                 return Optional.empty();
             }
-            return Files.list(folderPath)
-                    .filter(Files::isRegularFile)
-                    .filter(p -> isAudioFile(p.getFileName().toString()))
-                    .sorted(Comparator.comparing(p -> p.getFileName().toString()))
-                    .findFirst();
+            try (var files = Files.list(folderPath)) {
+                return files
+                        .filter(Files::isRegularFile)
+                        .filter(p -> isAudioFile(p.getFileName().toString()))
+                        .sorted(Comparator.comparing(p -> p.getFileName().toString()))
+                        .findFirst();
+            }
         } catch (IOException e) {
             log.error("Failed to list folder [{}]: {}", folderPath, e.getMessage(), e);
+            return Optional.empty();
+        }
+    }
+
+    private static final List<String> COVER_IMAGE_BASENAMES = List.of("cover", "folder", "image");
+    private static final List<String> IMAGE_EXTENSIONS = List.of("jpg", "jpeg", "png", "webp", "gif", "bmp");
+
+    /**
+     * Find a cover image file in a folder by looking for well-known filenames
+     * (cover, folder, image) with common image extensions.
+     */
+    public Optional<Path> findCoverImageInFolder(Path folderPath) {
+        try {
+            if (folderPath == null || !Files.exists(folderPath) || !Files.isDirectory(folderPath)) {
+                return Optional.empty();
+            }
+            for (String baseName : COVER_IMAGE_BASENAMES) {
+                for (String ext : IMAGE_EXTENSIONS) {
+                    Path candidate = folderPath.resolve(baseName + "." + ext);
+                    if (Files.isRegularFile(candidate)) {
+                        return Optional.of(candidate);
+                    }
+                }
+            }
+            return Optional.empty();
+        } catch (Exception e) {
+            log.error("Failed to find cover image in folder [{}]: {}", folderPath, e.getMessage(), e);
             return Optional.empty();
         }
     }
@@ -125,9 +166,7 @@ public class FileUtils {
     public boolean isAudioFile(String fileName) {
         if (fileName == null) return false;
         String lower = fileName.toLowerCase();
-        return lower.endsWith(".mp3") || lower.endsWith(".m4a") || lower.endsWith(".m4b")
-                || lower.endsWith(".flac") || lower.endsWith(".ogg") || lower.endsWith(".opus")
-                || lower.endsWith(".aac");
+        return lower.endsWith(".mp3") || lower.endsWith(".m4a") || lower.endsWith(".m4b") || lower.endsWith(".opus");
     }
 
     /**
@@ -138,15 +177,77 @@ public class FileUtils {
             if (!Files.exists(folderPath) || !Files.isDirectory(folderPath)) {
                 return List.of();
             }
-            return Files.list(folderPath)
-                    .filter(Files::isRegularFile)
-                    .filter(p -> isAudioFile(p.getFileName().toString()))
-                    .sorted(Comparator.comparing(p -> p.getFileName().toString()))
-                    .toList();
+            try (var files = Files.list(folderPath)) {
+                return files
+                        .filter(Files::isRegularFile)
+                        .filter(p -> isAudioFile(p.getFileName().toString()))
+                        .sorted(Comparator.comparing(p -> p.getFileName().toString()))
+                        .toList();
+            }
         } catch (IOException e) {
             log.error("Failed to list audio files in folder [{}]: {}", folderPath, e.getMessage(), e);
             return List.of();
         }
+    }
+
+    private static final Pattern LEADING_NUMBER_PREFIX = Pattern.compile("^\\d{1,3}(?:\\.|\\s*-)\\s*");
+    private static final Pattern PART_DISC_INDICATOR = Pattern.compile(
+            "\\s*[\\(\\[\\-]?\\s*(?:part|pt|dis[ck]|cd)\\s*\\d+\\s*[\\)\\]]?\\s*$",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern TRAILING_NUMBERS = Pattern.compile("\\s*\\d+\\s*$");
+    private static final Set<String> GENERIC_AUDIO_TITLES = Set.of(
+            "chapter", "track", "part", "disc", "disk", "cd", "side", "intro", "epilogue", "prologue", "outro"
+    );
+
+    private static final Set<String> SINGLE_FILE_AUDIOBOOK_EXTENSIONS = Set.of("m4b", "m4a");
+
+    /**
+     * Determines if a list of audio files represents a series folder (each file is a separate book)
+     * rather than a multi-file audiobook (chapter files for one book).
+     *
+     * Uses two signals:
+     * 1. File format: .m4b/.m4a files are typically complete audiobooks, so a folder of them
+     *    is likely a series. .mp3 files are typically chapters/tracks of one audiobook.
+     * 2. Title analysis (for .m4b/.m4a only): extracts base titles by stripping numbering and
+     *    part indicators. If multiple distinct non-generic titles exist, it's a series.
+     *
+     * For .mp3 files (the vast majority of chapter-based audiobooks), this always returns false
+     * regardless of naming convention, avoiding the impossible task of distinguishing descriptive
+     * chapter names from book titles via pattern matching.
+     */
+    public boolean isSeriesFolder(List<Path> audioFiles) {
+        if (audioFiles.size() < 2) {
+            return false;
+        }
+
+        boolean allSingleFileFormats = audioFiles.stream().allMatch(f -> {
+            String name = f.getFileName().toString().toLowerCase();
+            int dot = name.lastIndexOf('.');
+            return dot > 0 && SINGLE_FILE_AUDIOBOOK_EXTENSIONS.contains(name.substring(dot + 1));
+        });
+
+        if (!allSingleFileFormats) {
+            return false;
+        }
+
+        Set<String> distinctTitles = new HashSet<>();
+        for (Path file : audioFiles) {
+            String title = extractBaseTitle(file.getFileName().toString());
+            if (!title.isEmpty() && !GENERIC_AUDIO_TITLES.contains(title)) {
+                distinctTitles.add(title);
+            }
+        }
+        return distinctTitles.size() > 1;
+    }
+
+    private String extractBaseTitle(String fileName) {
+        int lastDot = fileName.lastIndexOf('.');
+        String baseName = lastDot > 0 ? fileName.substring(0, lastDot) : fileName;
+        baseName = LEADING_NUMBER_PREFIX.matcher(baseName).replaceFirst("");
+        baseName = PART_DISC_INDICATOR.matcher(baseName).replaceAll("");
+        baseName = TRAILING_NUMBERS.matcher(baseName).replaceAll("");
+        return baseName.toLowerCase().trim();
     }
 
     public void deleteDirectoryRecursively(Path path) throws IOException {
@@ -178,12 +279,24 @@ public class FileUtils {
       ".caltrash"
     );
 
+    private final Set<String> tempExtensions = Set.of(
+            ".part", ".tmp", ".crdownload", ".download",
+            ".bak", ".old", ".temp", ".tempfile"
+    );
+
     public boolean shouldIgnore(Path path) {
-        if (!path.getFileName().toString().isEmpty() && path.getFileName().toString().charAt(0) == '.') {
+        String fileName = path.getFileName().toString();
+        if (!fileName.isEmpty() && fileName.charAt(0) == '.') {
             return true;
         }
         for (Path part : path) {
             if (systemDirs.contains(part.toString())) {
+                return true;
+            }
+        }
+        String lowerName = fileName.toLowerCase();
+        for (String ext : tempExtensions) {
+            if (lowerName.endsWith(ext)) {
                 return true;
             }
         }

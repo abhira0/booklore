@@ -21,7 +21,7 @@ updates:
 
   # Frontend – npm (Angular)
   - package-ecosystem: "npm"
-    directory: "/booklore-ui"
+    directory: "/frontend"
     schedule:
       interval: "weekly"
       day: "friday"
@@ -35,6 +35,26 @@ updates:
       prefix: "chore(deps)"
     groups:
       npm-dependencies:
+        patterns:
+          - "*"
+
+  # Release tooling – npm (semantic-release)
+  - package-ecosystem: "npm"
+    directory: "/tools/release"
+    schedule:
+      interval: "weekly"
+      day: "friday"
+      time: "03:00"
+      timezone: "UTC"
+    open-pull-requests-limit: 5
+    labels:
+      - "dependencies"
+      - "ci"
+      - "release"
+    commit-message:
+      prefix: "chore(deps)"
+    groups:
+      release-tooling:
         patterns:
           - "*"
 

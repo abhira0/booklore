@@ -1,26 +1,25 @@
 package org.booklore.service.kobo;
 
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.AllArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.booklore.model.dto.BookLoreUser;
 import org.booklore.model.dto.BookloreSyncToken;
 import org.booklore.model.dto.kobo.*;
-import org.booklore.model.entity.KoboSnapshotBookEntity;
 import org.booklore.model.entity.KoboLibrarySnapshotEntity;
+import org.booklore.model.entity.KoboSnapshotBookEntity;
 import org.booklore.model.entity.UserBookProgressEntity;
 import org.booklore.repository.KoboDeletedBookProgressRepository;
 import org.booklore.repository.UserBookProgressRepository;
 import org.booklore.util.RequestUtils;
 import org.booklore.util.kobo.BookloreSyncTokenGenerator;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.AllArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-
-import jakarta.servlet.http.HttpServletRequest;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.*;
@@ -38,6 +37,32 @@ public class KoboLibrarySyncService {
     private final UserBookProgressRepository userBookProgressRepository;
     private final KoboServerProxy koboServerProxy;
     private final ObjectMapper objectMapper;
+    private final KoboSettingsService koboSettingsService;
+
+    private Collection<Entitlement> getEntitlementsFromKoboStoreResponse(ResponseEntity<JsonNode> koboStoreResponse) {
+         return Optional.ofNullable(koboStoreResponse.getBody())
+                .map(body -> {
+                    try {
+                        List<Entitlement> results = new ArrayList<>();
+                        if (body.isArray()) {
+                            for (JsonNode node : body) {
+                                if (node.has("NewEntitlement")) {
+                                    results.add(objectMapper.treeToValue(node, NewEntitlement.class));
+                                } else if (node.has("ChangedEntitlement")) {
+                                    results.add(objectMapper.treeToValue(node, ChangedEntitlement.class));
+                                } else {
+                                    log.warn("Unknown entitlement type in Kobo response: {}", node);
+                                }
+                            }
+                        }
+                        return results;
+                    } catch (Exception e) {
+                        log.error("Failed to map Kobo response to Entitlement objects", e);
+                        return Collections.<Entitlement>emptyList();
+                    }
+                })
+                .orElse(Collections.emptyList());
+    }
 
     @Transactional
     public ResponseEntity<?> syncLibrary(BookLoreUser user, String token) {
@@ -110,38 +135,25 @@ public class KoboLibrarySyncService {
         }
 
         if (!shouldContinueSync) {
-            ResponseEntity<JsonNode> koboStoreResponse = koboServerProxy.proxyCurrentRequest(null, true);
-            Collection<Entitlement> syncResultsKobo = Optional.ofNullable(koboStoreResponse.getBody())
-                    .map(body -> {
-                        try {
-                            List<Entitlement> results = new ArrayList<>();
-                            if (body.isArray()) {
-                                for (JsonNode node : body) {
-                                    if (node.has("NewEntitlement")) {
-                                        results.add(objectMapper.treeToValue(node, NewEntitlement.class));
-                                    } else if (node.has("ChangedEntitlement")) {
-                                        results.add(objectMapper.treeToValue(node, ChangedEntitlement.class));
-                                    } else {
-                                        log.warn("Unknown entitlement type in Kobo response: {}", node);
-                                    }
-                                }
-                            }
-                            return results;
-                        } catch (Exception e) {
-                            log.error("Failed to map Kobo response to Entitlement objects", e);
-                            return Collections.<Entitlement>emptyList();
-                        }
-                    })
-                    .orElse(Collections.emptyList());
+            ResponseEntity<JsonNode> koboStoreResponse = null;
+            try {
+                koboStoreResponse = koboServerProxy.proxyCurrentRequest(null, true);
+            } catch (Exception e) {
+                log.warn("Failed to get response from Kobo /v1/library/sync, fallback to noproxy", e);
+            }
 
-            entitlements.addAll(syncResultsKobo);
+            if (koboStoreResponse != null) {
+                entitlements.addAll(getEntitlementsFromKoboStoreResponse(koboStoreResponse));
 
-            shouldContinueSync = "continue".equalsIgnoreCase(
-                    Optional.ofNullable(koboStoreResponse.getHeaders().getFirst(KoboHeaders.X_KOBO_SYNC)).orElse("")
-            );
+                String upstreamContinueSyncHeader = koboStoreResponse.getHeaders().getFirst(KoboHeaders.X_KOBO_SYNC);
+                String upstreamKoboSyncTokenHeader = koboStoreResponse.getHeaders().getFirst(KoboHeaders.X_KOBO_SYNCTOKEN);
 
-            String koboSyncTokenHeader = koboStoreResponse.getHeaders().getFirst(KoboHeaders.X_KOBO_SYNCTOKEN);
-            syncToken = koboSyncTokenHeader != null ? tokenGenerator.fromBase64(koboSyncTokenHeader) : syncToken;
+                if (upstreamKoboSyncTokenHeader != null) {
+                    syncToken = tokenGenerator.fromBase64(upstreamKoboSyncTokenHeader);
+                }
+
+                shouldContinueSync = "continue".equalsIgnoreCase(upstreamContinueSyncHeader);
+            }
         }
 
         if (shouldContinueSync) {
@@ -162,6 +174,12 @@ public class KoboLibrarySyncService {
     private List<ChangedReadingState> syncReadingStatesToKobo(Long userId, String snapshotId) {
         List<UserBookProgressEntity> booksNeedingSync =
                 userBookProgressRepository.findAllBooksNeedingKoboSync(userId, snapshotId);
+
+        if (!koboSettingsService.getCurrentUserSettings().isTwoWayProgressSync()) {
+            booksNeedingSync = booksNeedingSync.stream()
+                    .filter(p -> needsStatusSync(p) || needsKoboProgressSync(p))
+                    .toList();
+        }
 
         if (booksNeedingSync.isEmpty()) {
             return Collections.emptyList();
@@ -193,12 +211,26 @@ public class KoboLibrarySyncService {
         return sentTime == null || modifiedTime.isAfter(sentTime);
     }
 
-    private boolean needsProgressSync(UserBookProgressEntity progress) {
-        Instant receivedTime = progress.getKoboProgressReceivedTime();
-        if (receivedTime == null) {
-            return false;
-        }
+    private boolean needsKoboProgressSync(UserBookProgressEntity progress) {
         Instant sentTime = progress.getKoboProgressSentTime();
-        return sentTime == null || receivedTime.isAfter(sentTime);
+        Instant receivedTime = progress.getKoboProgressReceivedTime();
+        return receivedTime != null && (sentTime == null || receivedTime.isAfter(sentTime));
+    }
+
+    private boolean needsProgressSync(UserBookProgressEntity progress) {
+        if (needsKoboProgressSync(progress)) {
+            return true;
+        }
+
+        if (koboSettingsService.getCurrentUserSettings().isTwoWayProgressSync()
+                && progress.getEpubProgress() != null && progress.getEpubProgressPercent() != null) {
+            Instant sentTime = progress.getKoboProgressSentTime();
+            Instant lastReadTime = progress.getLastReadTime();
+            if (lastReadTime != null && (sentTime == null || lastReadTime.isAfter(sentTime))) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

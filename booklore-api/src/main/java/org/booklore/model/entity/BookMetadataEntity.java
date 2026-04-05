@@ -4,12 +4,15 @@ import org.booklore.util.BookUtils;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import lombok.*;
-import org.hibernate.annotations.Fetch;
-import org.hibernate.annotations.FetchMode;
+import org.hibernate.annotations.BatchSize;
+import org.hibernate.annotations.DynamicUpdate;
+import org.hibernate.annotations.LazyGroup;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 @Entity
@@ -18,6 +21,7 @@ import java.util.Set;
 @Builder
 @NoArgsConstructor
 @AllArgsConstructor
+@DynamicUpdate
 @Table(name = "book_metadata")
 public class BookMetadataEntity {
 
@@ -296,12 +300,16 @@ public class BookMetadataEntity {
     @Builder.Default
     private Boolean abridgedLocked = Boolean.FALSE;
 
+    @Basic(fetch = FetchType.LAZY)
+    @LazyGroup("embedding")
     @Column(name = "embedding_vector", columnDefinition = "TEXT")
     private String embeddingVector;
 
     @Column(name = "embedding_updated_at")
     private Instant embeddingUpdatedAt;
 
+    @Basic(fetch = FetchType.LAZY)
+    @LazyGroup("heavyText")
     @Column(name = "search_text", columnDefinition = "TEXT")
     private String searchText;
 
@@ -322,7 +330,35 @@ public class BookMetadataEntity {
     @PrePersist
     @PreUpdate
     public void updateSearchText() {
+        trimStringFields();
         this.searchText = BookUtils.buildSearchText(this);
+    }
+
+    private void trimStringFields() {
+        this.title = trimOrNull(this.title);
+        this.subtitle = trimOrNull(this.subtitle);
+        this.publisher = trimOrNull(this.publisher);
+        this.seriesName = trimOrNull(this.seriesName);
+        this.language = trimOrNull(this.language);
+        this.isbn13 = trimOrNull(this.isbn13);
+        this.isbn10 = trimOrNull(this.isbn10);
+        this.asin = trimOrNull(this.asin);
+        this.goodreadsId = trimOrNull(this.goodreadsId);
+        this.hardcoverId = trimOrNull(this.hardcoverId);
+        this.hardcoverBookId = trimOrNull(this.hardcoverBookId);
+        this.googleId = trimOrNull(this.googleId);
+        this.comicvineId = trimOrNull(this.comicvineId);
+        this.lubimyczytacId = trimOrNull(this.lubimyczytacId);
+        this.ranobedbId = trimOrNull(this.ranobedbId);
+        this.audibleId = trimOrNull(this.audibleId);
+        this.contentRating = trimOrNull(this.contentRating);
+        this.narrator = trimOrNull(this.narrator);
+    }
+
+    private static String trimOrNull(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     @OneToOne(fetch = FetchType.LAZY)
@@ -331,13 +367,19 @@ public class BookMetadataEntity {
     @JsonIgnore
     private BookEntity book;
 
+    @OneToOne(cascade = {CascadeType.PERSIST, CascadeType.MERGE}, fetch = FetchType.LAZY)
+    @JoinColumn(name = "book_id", referencedColumnName = "book_id", insertable = false, updatable = false)
+    private ComicMetadataEntity comicMetadata;
+
     @ManyToMany(fetch = FetchType.LAZY, cascade = {CascadeType.PERSIST, CascadeType.MERGE})
     @JoinTable(
             name = "book_metadata_author_mapping",
             joinColumns = @JoinColumn(name = "book_id"),
             inverseJoinColumns = @JoinColumn(name = "author_id"))
-    @Fetch(FetchMode.SUBSELECT)
-    private Set<AuthorEntity> authors;
+    @BatchSize(size = 20)
+    @OrderColumn(name = "sort_order")
+    @Builder.Default
+    private List<AuthorEntity> authors = new ArrayList<>();
 
     @ManyToMany(fetch = FetchType.LAZY, cascade = {CascadeType.PERSIST, CascadeType.MERGE})
     @JoinTable(
@@ -345,8 +387,9 @@ public class BookMetadataEntity {
             joinColumns = @JoinColumn(name = "book_id"),
             inverseJoinColumns = @JoinColumn(name = "category_id")
     )
-    @Fetch(FetchMode.SUBSELECT)
-    private Set<CategoryEntity> categories;
+    @BatchSize(size = 20)
+    @Builder.Default
+    private Set<CategoryEntity> categories = new HashSet<>();
 
     @ManyToMany(fetch = FetchType.LAZY, cascade = {CascadeType.PERSIST, CascadeType.MERGE})
     @JoinTable(
@@ -354,8 +397,9 @@ public class BookMetadataEntity {
             joinColumns = @JoinColumn(name = "book_id"),
             inverseJoinColumns = @JoinColumn(name = "mood_id")
     )
-    @Fetch(FetchMode.SUBSELECT)
-    private Set<MoodEntity> moods;
+    @BatchSize(size = 20)
+    @Builder.Default
+    private Set<MoodEntity> moods = new HashSet<>();
 
     @ManyToMany(fetch = FetchType.LAZY, cascade = {CascadeType.PERSIST, CascadeType.MERGE})
     @JoinTable(
@@ -363,11 +407,12 @@ public class BookMetadataEntity {
             joinColumns = @JoinColumn(name = "book_id"),
             inverseJoinColumns = @JoinColumn(name = "tag_id")
     )
-    @Fetch(FetchMode.SUBSELECT)
-    private Set<TagEntity> tags;
+    @BatchSize(size = 20)
+    @Builder.Default
+    private Set<TagEntity> tags = new HashSet<>();
 
     @OneToMany(mappedBy = "bookMetadata", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
-    @Fetch(FetchMode.SUBSELECT)
+    @BatchSize(size = 20)
     @Builder.Default
     private Set<BookReviewEntity> reviews = new HashSet<>();
 
@@ -414,6 +459,9 @@ public class BookMetadataEntity {
         this.abridgedLocked = lock;
         this.ageRatingLocked = lock;
         this.contentRatingLocked = lock;
+        if (this.comicMetadata != null) {
+            this.comicMetadata.applyLockToAllFields(lock);
+        }
     }
 
     public boolean areAllFieldsLocked() {
@@ -459,6 +507,7 @@ public class BookMetadataEntity {
                 && Boolean.TRUE.equals(this.abridgedLocked)
                 && Boolean.TRUE.equals(this.ageRatingLocked)
                 && Boolean.TRUE.equals(this.contentRatingLocked)
+                && (this.comicMetadata == null || this.comicMetadata.areAllFieldsLocked())
                 ;
     }
 }

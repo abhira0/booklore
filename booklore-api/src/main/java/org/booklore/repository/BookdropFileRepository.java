@@ -3,7 +3,7 @@ package org.booklore.repository;
 
 import org.booklore.model.entity.BookdropFileEntity;
 import org.booklore.model.entity.BookdropFileEntity.Status;
-import jakarta.transaction.Transactional;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -34,5 +34,7 @@ public interface BookdropFileRepository extends JpaRepository<BookdropFileEntity
 
     @Query("SELECT f.id FROM BookdropFileEntity f")
     List<Long> findAllIds();
-}
 
+    @Query("SELECT f.filePath FROM BookdropFileEntity f WHERE f.filePath IN :filePaths")
+    List<String> findAllFilePathsIn(@Param("filePaths") List<String> filePaths);
+}

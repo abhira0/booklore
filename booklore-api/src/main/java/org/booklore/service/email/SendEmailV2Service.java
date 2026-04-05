@@ -5,6 +5,7 @@ import org.booklore.exception.ApiError;
 import org.booklore.model.dto.BookLoreUser;
 import org.booklore.model.dto.request.SendBookByEmailRequest;
 import org.booklore.model.entity.BookEntity;
+import org.booklore.model.entity.BookFileEntity;
 import org.booklore.model.entity.EmailProviderV2Entity;
 import org.booklore.model.entity.EmailRecipientV2Entity;
 import org.booklore.model.entity.UserEmailProviderPreferenceEntity;
@@ -22,11 +23,14 @@ import jakarta.mail.internet.MimeMessage;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.StringUtils;
+import org.booklore.model.enums.AuditAction;
+import org.booklore.service.audit.AuditService;
 import org.springframework.mail.javamail.JavaMailSenderImpl;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.stereotype.Service;
 
 import java.io.File;
+import java.io.IOException;
 import java.util.Properties;
 
 @Slf4j
@@ -40,13 +44,15 @@ public class SendEmailV2Service {
     private final EmailRecipientV2Repository emailRecipientRepository;
     private final NotificationService notificationService;
     private final AuthenticationService authenticationService;
+    private final AuditService auditService;
 
     public void emailBookQuick(Long bookId) {
         BookLoreUser user = authenticationService.getAuthenticatedUser();
         BookEntity book = bookRepository.findByIdWithBookFiles(bookId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
         EmailProviderV2Entity defaultEmailProvider = getDefaultEmailProvider();
         EmailRecipientV2Entity defaultEmailRecipient = emailRecipientRepository.findDefaultEmailRecipientByUserId(user.getId()).orElseThrow(ApiError.DEFAULT_EMAIL_RECIPIENT_NOT_FOUND::createException);
-        sendEmailInVirtualThread(defaultEmailProvider, defaultEmailRecipient.getEmail(), book);
+        BookFileEntity bookFile = book.getPrimaryBookFile();
+        sendEmailInVirtualThread(defaultEmailProvider, defaultEmailRecipient.getEmail(), book, bookFile);
     }
 
     public void emailBook(SendBookByEmailRequest request) {
@@ -58,29 +64,31 @@ public class SendEmailV2Service {
                 );
         BookEntity book = bookRepository.findByIdWithBookFiles(request.getBookId()).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(request.getBookId()));
         EmailRecipientV2Entity emailRecipient = emailRecipientRepository.findByIdAndUserId(request.getRecipientId(), user.getId()).orElseThrow(() -> ApiError.EMAIL_RECIPIENT_NOT_FOUND.createException(request.getRecipientId()));
-        sendEmailInVirtualThread(emailProvider, emailRecipient.getEmail(), book);
+        BookFileEntity bookFile = resolveBookFile(book, request.getBookFileId());
+        sendEmailInVirtualThread(emailProvider, emailRecipient.getEmail(), book, bookFile);
     }
 
-    private void sendEmailInVirtualThread(EmailProviderV2Entity emailProvider, String recipientEmail, BookEntity book) {
+    private void sendEmailInVirtualThread(EmailProviderV2Entity emailProvider, String recipientEmail, BookEntity book, BookFileEntity bookFile) {
         String bookTitle = book.getMetadata().getTitle();
         String logMessage = "Email dispatch initiated for book: " + bookTitle + " to " + recipientEmail;
         notificationService.sendMessage(Topic.LOG, LogNotification.info(logMessage));
         log.info(logMessage);
         SecurityContextVirtualThread.runWithSecurityContext(() -> {
             try {
-                sendEmail(emailProvider, recipientEmail, book);
+                sendEmail(emailProvider, recipientEmail, book, bookFile);
+                auditService.log(AuditAction.BOOK_SENT, "Book", book.getId(), "Sent book: " + bookTitle + " to " + recipientEmail);
                 String successMessage = "The book: " + bookTitle + " has been successfully sent to " + recipientEmail;
                 notificationService.sendMessage(Topic.LOG, LogNotification.info(successMessage));
                 log.info(successMessage);
             } catch (Exception e) {
-                String errorMessage = "An error occurred while sending the book: " + bookTitle + " to " + recipientEmail + ". Error: " + e.getMessage();
-                notificationService.sendMessage(Topic.LOG, LogNotification.error(errorMessage));
-                log.error(errorMessage, e);
+                String userMessage = "Failed to send book: " + bookTitle + " to " + recipientEmail + ". " + extractUserFriendlyMessage(e);
+                notificationService.sendMessage(Topic.LOG, LogNotification.error(userMessage));
+                log.error("Email send failed for book '{}' to {}: {}", bookTitle, recipientEmail, e.getMessage(), e);
             }
         });
     }
 
-    private void sendEmail(EmailProviderV2Entity emailProvider, String recipientEmail, BookEntity book) throws MessagingException {
+    private void sendEmail(EmailProviderV2Entity emailProvider, String recipientEmail, BookEntity book, BookFileEntity bookFileEntity) throws MessagingException {
         JavaMailSenderImpl dynamicMailSender = setupMailSender(emailProvider);
         MimeMessage message = dynamicMailSender.createMimeMessage();
         MimeMessageHelper helper = new MimeMessageHelper(message, true);
@@ -88,10 +96,20 @@ public class SendEmailV2Service {
         helper.setTo(recipientEmail);
         helper.setSubject("Your Book from Booklore: " + book.getMetadata().getTitle());
         helper.setText(generateEmailBody(book.getMetadata().getTitle()));
-        File bookFile = new File(FileUtils.getBookFullPath(book));
+        File bookFile = FileUtils.getBookFullPath(book, bookFileEntity).toFile();
         helper.addAttachment(bookFile.getName(), bookFile);
         dynamicMailSender.send(message);
         log.info("Book sent successfully to {}", recipientEmail);
+    }
+
+    private BookFileEntity resolveBookFile(BookEntity book, Long bookFileId) {
+        if (bookFileId == null) {
+            return book.getPrimaryBookFile();
+        }
+        return book.getBookFiles().stream()
+                .filter(bf -> bf.getId().equals(bookFileId))
+                .findFirst()
+                .orElseThrow(() -> ApiError.FILE_NOT_FOUND.createException(bookFileId));
     }
 
     private JavaMailSenderImpl setupMailSender(EmailProviderV2Entity emailProvider) {
@@ -183,6 +201,20 @@ public class SendEmailV2Service {
 
         return emailProviderRepository.findAccessibleProvider(defaultProviderId, user.getId())
                 .orElseThrow(ApiError.DEFAULT_EMAIL_PROVIDER_NOT_FOUND::createException);
+    }
+
+    private String extractUserFriendlyMessage(Exception e) {
+        Throwable cause = e;
+        while (cause != null) {
+            if (cause instanceof IOException) {
+                return "The email provider rejected or dropped the connection during transfer. This often happens when the attachment exceeds the provider's size limit.";
+            }
+            cause = cause.getCause();
+        }
+        if (e instanceof MessagingException) {
+            return "The email could not be sent due to a mail server error. Please verify your email provider settings.";
+        }
+        return "An unexpected error occurred: " + e.getMessage();
     }
 
     private enum ConnectionType {

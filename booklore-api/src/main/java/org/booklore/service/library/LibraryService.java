@@ -1,7 +1,5 @@
 package org.booklore.service.library;
 
-import jakarta.annotation.PostConstruct;
-import jakarta.transaction.Transactional;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.booklore.config.security.service.AuthenticationService;
@@ -17,6 +15,7 @@ import org.booklore.model.entity.BookEntity;
 import org.booklore.model.entity.BookLoreUserEntity;
 import org.booklore.model.entity.LibraryEntity;
 import org.booklore.model.entity.LibraryPathEntity;
+import org.booklore.model.enums.AuditAction;
 import org.booklore.model.enums.BookFileType;
 import org.booklore.model.websocket.Topic;
 import org.booklore.repository.BookRepository;
@@ -24,13 +23,20 @@ import org.booklore.repository.LibraryPathRepository;
 import org.booklore.repository.LibraryRepository;
 import org.booklore.repository.UserRepository;
 import org.booklore.service.NotificationService;
-import org.booklore.service.monitoring.MonitoringService;
+import org.booklore.service.audit.AuditService;
+import org.booklore.service.monitoring.LibraryWatchService;
 import org.booklore.task.options.RescanLibraryContext;
 import org.booklore.util.FileService;
 import org.booklore.util.SecurityContextVirtualThread;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.boot.sql.init.dependency.DependsOnDatabaseInitialization;
+import org.springframework.context.event.EventListener;
 import org.springframework.dao.InvalidDataAccessApiUsageException;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
@@ -44,6 +50,8 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 @AllArgsConstructor
+@DependsOnDatabaseInitialization
+@Transactional(readOnly = true)
 public class LibraryService {
 
     private static final Set<Long> scanningLibraries = ConcurrentHashMap.newKeySet();
@@ -65,18 +73,20 @@ public class LibraryService {
     private final LibraryMapper libraryMapper;
     private final NotificationService notificationService;
     private final FileService fileService;
-    private final MonitoringService monitoringService;
+    private final LibraryWatchService libraryWatchService;
     private final AuthenticationService authenticationService;
     private final UserRepository userRepository;
+    private final AuditService auditService;
 
     @Transactional
-    @PostConstruct
+    @EventListener(ApplicationReadyEvent.class)
     public void initializeMonitoring() {
         List<Library> libraries = libraryRepository.findAll().stream().map(libraryMapper::toLibrary).collect(Collectors.toList());
-        monitoringService.registerLibraries(libraries);
+        libraryWatchService.registerLibraries(libraries);
         log.info("Monitoring initialized with {} libraries", libraries.size());
     }
 
+    @Transactional
     public Library updateLibrary(CreateLibraryRequest request, Long libraryId) {
         LibraryEntity library = libraryRepository.findById(libraryId)
                 .orElseThrow(() -> ApiError.LIBRARY_NOT_FOUND.createException(libraryId));
@@ -87,6 +97,12 @@ public class LibraryService {
         library.setWatch(request.isWatch());
         library.setFormatPriority(request.getFormatPriority());
         library.setAllowedFormats(request.getAllowedFormats());
+        if (request.getMetadataSource() != null) {
+            library.setMetadataSource(request.getMetadataSource());
+        }
+        if (request.getOrganizationMode() != null) {
+            library.setOrganizationMode(request.getOrganizationMode());
+        }
 
         Set<String> currentPaths = library.getLibraryPaths().stream()
                 .map(LibraryPathEntity::getPath)
@@ -130,34 +146,24 @@ public class LibraryService {
         LibraryEntity savedLibrary = libraryRepository.save(library);
 
         if (request.isWatch()) {
-            monitoringService.registerLibraries(List.of(libraryMapper.toLibrary(savedLibrary)));
+            libraryWatchService.registerLibraries(List.of(libraryMapper.toLibrary(savedLibrary)));
         } else {
-            monitoringService.unregisterLibrary(libraryId);
+            libraryWatchService.unregisterLibrary(libraryId);
         }
 
         if (!newPaths.isEmpty()) {
-            SecurityContextVirtualThread.runWithSecurityContext(() -> {
-                if (!scanningLibraries.add(libraryId)) {
-                    log.warn("Library {} is already being scanned, skipping duplicate process request", libraryId);
-                    return;
-                }
-                try {
-                    libraryProcessingService.processLibrary(libraryId);
-                } catch (InvalidDataAccessApiUsageException e) {
-                    log.debug("InvalidDataAccessApiUsageException - Library id: {}", libraryId);
-                } finally {
-                    scanningLibraries.remove(libraryId);
-                }
-                log.info("Parsing task completed!");
-            });
+            scheduleBackgroundScanAfterCommit(libraryId);
         }
 
+        auditService.log(AuditAction.LIBRARY_UPDATED, "Library", libraryId, "Updated library: " + library.getName());
         return libraryMapper.toLibrary(savedLibrary);
     }
 
+    @Transactional
     public Library createLibrary(CreateLibraryRequest request) {
         BookLoreUser bookLoreUser = authenticationService.getAuthenticatedUser();
-        Optional<BookLoreUserEntity> user = userRepository.findById(bookLoreUser.getId());
+        BookLoreUserEntity userEntity = userRepository.findById(bookLoreUser.getId())
+                .orElseThrow(() -> ApiError.USER_NOT_FOUND.createException(bookLoreUser.getId()));
 
         LibraryEntity libraryEntity = LibraryEntity.builder()
                 .name(request.getName())
@@ -173,8 +179,14 @@ public class LibraryService {
                 .watch(request.isWatch())
                 .formatPriority(request.getFormatPriority())
                 .allowedFormats(request.getAllowedFormats())
-                .users(List.of(user.get()))
+                .metadataSource(request.getMetadataSource())
+                .organizationMode(request.getOrganizationMode())
+                .users(new HashSet<>(Set.of(userEntity)))
                 .build();
+
+        for (LibraryPathEntity p : libraryEntity.getLibraryPaths()) {
+            p.setLibrary(libraryEntity);
+        }
 
         libraryEntity = libraryRepository.save(libraryEntity);
         Long libraryId = libraryEntity.getId();
@@ -182,30 +194,20 @@ public class LibraryService {
         if (request.isWatch()) {
             for (LibraryPathEntity pathEntity : libraryEntity.getLibraryPaths()) {
                 Path path = Paths.get(pathEntity.getPath());
-                monitoringService.registerPath(path, libraryId);
+                libraryWatchService.registerPath(path, libraryId);
             }
         }
 
-        SecurityContextVirtualThread.runWithSecurityContext(() -> {
-            if (!scanningLibraries.add(libraryId)) {
-                log.warn("Library {} is already being scanned, skipping duplicate process request", libraryId);
-                return;
-            }
-            try {
-                libraryProcessingService.processLibrary(libraryId);
-            } catch (InvalidDataAccessApiUsageException e) {
-                log.debug("InvalidDataAccessApiUsageException - Library id: {}", libraryId);
-            } finally {
-                scanningLibraries.remove(libraryId);
-            }
-            log.info("Parsing task completed!");
-        });
+        scheduleBackgroundScanAfterCommit(libraryId);
 
+        auditService.log(AuditAction.LIBRARY_CREATED, "Library", libraryEntity.getId(), "Created library: " + libraryEntity.getName());
         return libraryMapper.toLibrary(libraryEntity);
     }
 
+    @Transactional
     public void rescanLibrary(long libraryId) {
-        libraryRepository.findById(libraryId).orElseThrow(() -> ApiError.LIBRARY_NOT_FOUND.createException(libraryId));
+        LibraryEntity lib = libraryRepository.findById(libraryId).orElseThrow(() -> ApiError.LIBRARY_NOT_FOUND.createException(libraryId));
+        auditService.log(AuditAction.LIBRARY_SCANNED, "Library", libraryId, "Scanned library: " + lib.getName());
 
         SecurityContextVirtualThread.runWithSecurityContext(() -> {
             if (!scanningLibraries.add(libraryId)) {
@@ -240,7 +242,7 @@ public class LibraryService {
 
     public List<Library> getLibraries() {
         BookLoreUser user = authenticationService.getAuthenticatedUser();
-        BookLoreUserEntity userEntity = userRepository.findById(user.getId()).orElseThrow(() -> new UsernameNotFoundException("User not found"));
+        BookLoreUserEntity userEntity = userRepository.findByIdWithLibraries(user.getId()).orElseThrow(() -> new UsernameNotFoundException("User not found"));
         List<LibraryEntity> libraries;
         if (userEntity.getPermissions().isPermissionAdmin()) {
             libraries = libraryRepository.findAll();
@@ -251,21 +253,22 @@ public class LibraryService {
         return libraries.stream().map(libraryMapper::toLibrary).toList();
     }
 
+    @Transactional
     public void deleteLibrary(long id) {
-        LibraryEntity library = libraryRepository.findById(id).orElseThrow(() -> ApiError.LIBRARY_NOT_FOUND.createException(id));
-        library.getLibraryPaths().forEach(libraryPath -> {
-            Path path = Paths.get(libraryPath.getPath());
-            monitoringService.unregisterLibrary(id);
-        });
-        Set<Long> bookIds = library.getBookEntities().stream().map(BookEntity::getId).collect(Collectors.toSet());
+        LibraryEntity library = libraryRepository.findById(id)
+                .orElseThrow(() -> ApiError.LIBRARY_NOT_FOUND.createException(id));
+        libraryWatchService.unregisterLibrary(id);
+        Set<Long> bookIds = bookRepository.findBookIdsByLibraryId(id);
         fileService.deleteBookCovers(bookIds);
+        String libraryName = library.getName();
         libraryRepository.deleteById(id);
+        auditService.log(AuditAction.LIBRARY_DELETED, "Library", id, "Deleted library: " + libraryName);
         log.info("Library deleted successfully: {}", id);
     }
 
     public Book getBook(long libraryId, long bookId) {
         libraryRepository.findById(libraryId).orElseThrow(() -> ApiError.LIBRARY_NOT_FOUND.createException(libraryId));
-        BookEntity bookEntity = bookRepository.findBookByIdAndLibraryId(bookId, libraryId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
+        BookEntity bookEntity = bookRepository.findByIdWithBookFiles(bookId).filter(b -> b.getLibrary().getId() == libraryId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
         return bookMapper.toBook(bookEntity);
     }
 
@@ -275,10 +278,13 @@ public class LibraryService {
         return bookEntities.stream().map(bookMapper::toBook).toList();
     }
 
+    @Transactional
     public Library setFileNamingPattern(long libraryId, String pattern) {
         LibraryEntity library = libraryRepository.findById(libraryId).orElseThrow(() -> ApiError.LIBRARY_NOT_FOUND.createException(libraryId));
         library.setFileNamingPattern(pattern);
-        return libraryMapper.toLibrary(libraryRepository.save(library));
+        Library result = libraryMapper.toLibrary(libraryRepository.save(library));
+        auditService.log(AuditAction.NAMING_PATTERN_CHANGED, "Library", libraryId, "Changed naming pattern for library: " + library.getName() + " to: " + pattern);
+        return result;
     }
 
     public Map<String, Long> getBookCountsByFormat(long libraryId) {
@@ -346,5 +352,34 @@ public class LibraryService {
         }
         return false;
     }
-}
 
+    private void scheduleBackgroundScanAfterCommit(long libraryId) {
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    startBackgroundScan(libraryId);
+                }
+            });
+        } else {
+            startBackgroundScan(libraryId);
+        }
+    }
+
+    private void startBackgroundScan(long libraryId) {
+        SecurityContextVirtualThread.runWithSecurityContext(() -> {
+            if (!scanningLibraries.add(libraryId)) {
+                log.warn("Library {} is already being scanned, skipping duplicate process request", libraryId);
+                return;
+            }
+            try {
+                libraryProcessingService.processLibrary(libraryId);
+            } catch (InvalidDataAccessApiUsageException e) {
+                log.debug("InvalidDataAccessApiUsageException - Library id: {}", libraryId);
+            } finally {
+                scanningLibraries.remove(libraryId);
+            }
+            log.info("Parsing task completed!");
+        });
+    }
+}

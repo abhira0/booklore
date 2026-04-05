@@ -1,18 +1,18 @@
 package org.booklore.service.metadata.parser;
 
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.booklore.model.dto.Book;
 import org.booklore.model.dto.BookMetadata;
 import org.booklore.model.dto.request.FetchMetadataRequest;
-import org.booklore.model.dto.response.ranobedbapi.RanobedbSearchResponse;
 import org.booklore.model.dto.response.ranobedbapi.RanobedbBookResponse;
+import org.booklore.model.dto.response.ranobedbapi.RanobedbSearchResponse;
 import org.booklore.model.enums.MetadataProvider;
 import org.booklore.service.appsettings.AppSettingService;
 import org.booklore.util.BookUtils;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.web.util.UriComponentsBuilder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -225,11 +225,11 @@ public class RanobeDbParser implements BookParser {
                         .findFirst()
                         .orElse(-1);
 
-                HashSet<String> authors = book.getEditions().stream()
+                List<String> authors = book.getEditions().stream()
                         .flatMap(edition -> edition.getStaff().stream())
                         .filter(staff -> RanobedbBookResponse.RoleType.AUTHOR.equals(staff.getRoleType()))
                         .map(staff -> staff.getRomaji() != null ? staff.getRomaji() : staff.getName())
-                        .collect(Collectors.toCollection(HashSet::new));
+                        .toList();
 
                 HashSet<String> genres = book.getSeries() != null ? book.getSeries().getTags().stream()
                         .filter(tag -> RanobedbBookResponse.TagType.GENRE.equals(tag.getTtype()))

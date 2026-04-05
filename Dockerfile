@@ -1,64 +1,114 @@
-# Stage 1: Build the Angular app
-FROM node:22-alpine AS angular-build
+FROM --platform=$BUILDPLATFORM node:24-alpine AS frontend-build
 
-WORKDIR /angular-app
+WORKDIR /workspace/frontend
 
-COPY ./booklore-ui/package.json ./booklore-ui/package-lock.json ./
-RUN --mount=type=cache,target=/root/.npm \
-    npm config set registry http://registry.npmjs.org/ \
-    && npm ci --force
+COPY .yarnrc.yml /workspace/.yarnrc.yml
+COPY frontend/package.json frontend/yarn.lock ./
 
-COPY ./booklore-ui /angular-app/
+RUN corepack enable
+RUN --mount=type=cache,target=/workspace/.yarn/cache \
+    corepack yarn install --immutable
 
-RUN npm run build --configuration=production
+COPY frontend/ ./
+RUN --mount=type=cache,target=/workspace/.yarn/cache \
+    --mount=type=cache,target=/workspace/frontend/.angular/cache \
+    CI=1 NG_CLI_ANALYTICS=false corepack yarn build:prod
 
-# Stage 2: Build the Spring Boot app with Gradle
-FROM gradle:8.14.3-jdk21-alpine AS springboot-build
+FROM --platform=$BUILDPLATFORM gradle:9.4.1-jdk25-alpine AS backend-build
 
-WORKDIR /springboot-app
+ARG TARGETARCH
 
-# Copy only build files first to cache dependencies
-COPY ./booklore-api/build.gradle ./booklore-api/settings.gradle /springboot-app/
+WORKDIR /workspace/booklore-api
 
-# Download dependencies (cached layer)
-RUN --mount=type=cache,target=/home/gradle/.gradle \
-    gradle dependencies --no-daemon
-
-COPY ./booklore-api/src /springboot-app/src
-
-# Inject version into application.yaml using yq
-ARG APP_VERSION
-RUN apk add --no-cache yq && \
-    yq eval '.app.version = strenv(APP_VERSION)' -i /springboot-app/src/main/resources/application.yaml
+COPY booklore-api/gradlew booklore-api/gradlew.bat booklore-api/build.gradle.kts booklore-api/settings.gradle.kts ./
+COPY booklore-api/gradle ./gradle
+RUN chmod +x ./gradlew
 
 RUN --mount=type=cache,target=/home/gradle/.gradle \
-    gradle clean build -x test --no-daemon --parallel
+    ./gradlew --no-daemon dependencies
 
-# Stage 3: Final image
-FROM eclipse-temurin:21.0.9_10-jre-alpine
+COPY booklore-api/ ./
+COPY --from=frontend-build /workspace/frontend/dist/grimmory/browser /tmp/frontend-dist
 
-ARG APP_VERSION
-ARG APP_REVISION
+RUN --mount=type=cache,target=/home/gradle/.gradle \
+    TARGETARCH=${TARGETARCH} ./gradlew --no-daemon -PfrontendDistDir=/tmp/frontend-dist bootJar
 
-# Set OCI labels
-LABEL org.opencontainers.image.title="BookLore" \
-      org.opencontainers.image.description="BookLore: A self-hosted, multi-user digital library with smart shelves, auto metadata, Kobo & KOReader sync, BookDrop imports, OPDS support, and a built-in reader for EPUB, PDF, and comics." \
-      org.opencontainers.image.source="https://github.com/booklore-app/booklore" \
-      org.opencontainers.image.url="https://github.com/booklore-app/booklore" \
-      org.opencontainers.image.documentation="https://booklore.org/docs/getting-started" \
+RUN set -eux; \
+    jar_path="$(find build/libs -maxdepth 1 -name '*.jar' ! -name '*plain.jar' | head -n 1)"; \
+    cp "$jar_path" /workspace/booklore-api/app.jar
+
+FROM mwader/static-ffmpeg:8.1 AS ffprobe-layer
+
+FROM scratch AS kepubify-layer-amd64
+
+ARG KEPUBIFY_VERSION="4.0.4"
+ARG KEPUBIFY_AMD64_CHECKSUM="sha256:37d7628d26c5c906f607f24b36f781f306075e7073a6fe7820a751bb60431fc5"
+
+ADD \
+      --checksum="${KEPUBIFY_AMD64_CHECKSUM}" \
+      --chmod=755 \
+      https://github.com/pgaskin/kepubify/releases/download/v${KEPUBIFY_VERSION}/kepubify-linux-64bit /kepubify
+
+FROM scratch AS kepubify-layer-arm64
+
+ARG KEPUBIFY_VERSION="4.0.4"
+ARG KEPUBIFY_ARM64_CHECKSUM="sha256:5a15b8f6f6a96216c69330601bca29638cfee50f7bf48712795cff88ae2d03a3"
+
+ADD \
+      --checksum="${KEPUBIFY_ARM64_CHECKSUM}" \
+      --chmod=755 \
+      https://github.com/pgaskin/kepubify/releases/download/v${KEPUBIFY_VERSION}/kepubify-linux-arm64 /kepubify
+
+FROM kepubify-layer-${TARGETARCH} AS kepubify-layer
+
+FROM eclipse-temurin:25-jre-alpine
+
+ENV JAVA_TOOL_OPTIONS="-XX:+UseShenandoahGC \
+    -XX:ShenandoahGCHeuristics=compact \
+    -XX:+UseCompactObjectHeaders \
+    -XX:MaxRAMPercentage=60.0 \
+    -XX:InitialRAMPercentage=8.0 \
+    -XX:+ExitOnOutOfMemoryError \
+    -XX:MaxMetaspaceSize=192m \
+    -XX:ReservedCodeCacheSize=64m \
+    -Xss512k \
+    -XX:CICompilerCount=2 \
+    -XX:+UnlockExperimentalVMOptions \
+    -XX:ShenandoahUncommitDelay=5000 \
+    -XX:ShenandoahGuaranteedGCInterval=30000"
+
+RUN apk add --no-cache su-exec libstdc++ libgcc libarchive && \
+    mkdir -p /bookdrop
+
+# Manually link `libarchive.so.13` so java and other libraries can see it
+RUN ln -s /usr/lib/libarchive.so.13 /usr/lib/libarchive.so
+
+COPY packaging/docker/entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
+
+COPY --from=ffprobe-layer /ffprobe /usr/local/bin/ffprobe
+COPY --from=kepubify-layer /kepubify /usr/local/bin/kepubify
+
+COPY --from=backend-build /workspace/booklore-api/app.jar /app/app.jar
+
+ARG APP_VERSION=development
+ARG APP_REVISION=unknown
+
+LABEL org.opencontainers.image.title="Grimmory" \
+      org.opencontainers.image.description="Grimmory: a self-hosted, multi-user digital library with smart shelves, auto metadata, Kobo and KOReader sync, BookDrop imports, OPDS support, and a built-in reader for EPUB, PDF, and comics." \
+      org.opencontainers.image.source="https://github.com/grimmory-tools/grimmory" \
+      org.opencontainers.image.url="https://github.com/grimmory-tools/grimmory" \
+      org.opencontainers.image.documentation="https://grimmory.org/docs/getting-started" \
       org.opencontainers.image.version=$APP_VERSION \
       org.opencontainers.image.revision=$APP_REVISION \
-      org.opencontainers.image.licenses="GPL-3.0" \
-      org.opencontainers.image.base.name="docker.io/library/eclipse-temurin:21.0.9_10-jre-alpine"
+      org.opencontainers.image.licenses="AGPL-3.0" \
+      org.opencontainers.image.base.name="docker.io/library/eclipse-temurin:25-jre-alpine"
 
-RUN apk update && apk add nginx gettext su-exec
+ENV APP_VERSION=${APP_VERSION} \
+    APP_REVISION=${APP_REVISION}
 
-COPY ./nginx.conf /etc/nginx/nginx.conf
-COPY --from=angular-build /angular-app/dist/booklore/browser /usr/share/nginx/html
-COPY --from=springboot-build /springboot-app/build/libs/booklore-api-0.0.1-SNAPSHOT.jar /app/app.jar
-COPY start.sh /start.sh
-RUN chmod +x /start.sh
+ARG BOOKLORE_PORT=6060
+EXPOSE ${BOOKLORE_PORT}
 
-EXPOSE 8080 80
-
-CMD ["/start.sh"]
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
+CMD ["java", "--enable-native-access=ALL-UNNAMED", "-jar", "/app/app.jar"]

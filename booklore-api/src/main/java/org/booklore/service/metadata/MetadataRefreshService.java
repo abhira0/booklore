@@ -1,5 +1,7 @@
 package org.booklore.service.metadata;
 
+import lombok.AllArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.booklore.config.security.service.AuthenticationService;
 import org.booklore.exception.ApiError;
 import org.booklore.mapper.BookMapper;
@@ -10,6 +12,7 @@ import org.booklore.model.dto.request.FetchMetadataRequest;
 import org.booklore.model.dto.request.MetadataRefreshOptions;
 import org.booklore.model.dto.request.MetadataRefreshRequest;
 import org.booklore.model.dto.settings.AppSettings;
+import org.booklore.util.BookUtils;
 import org.booklore.model.entity.BookEntity;
 import org.booklore.model.entity.LibraryEntity;
 import org.booklore.model.entity.MetadataFetchJobEntity;
@@ -26,13 +29,11 @@ import org.booklore.service.NotificationService;
 import org.booklore.service.appsettings.AppSettingService;
 import org.booklore.service.metadata.parser.BookParser;
 import org.booklore.task.TaskCancellationManager;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.AllArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.*;
@@ -275,7 +276,7 @@ public class MetadataRefreshService {
         sendBatchProgressNotification(task.getTaskId(), task.getCompletedBooks(), task.getTotalBooksCount(), "Task cancelled by user", MetadataFetchTaskStatus.CANCELLED, false);
     }
 
-    private void saveProposal(MetadataFetchJobEntity job, Long bookId, BookMetadata metadata) throws JsonProcessingException {
+    private void saveProposal(MetadataFetchJobEntity job, Long bookId, BookMetadata metadata) throws JacksonException {
         MetadataFetchProposalEntity proposal = MetadataFetchProposalEntity.builder()
                 .job(job)
                 .bookId(bookId)
@@ -311,7 +312,7 @@ public class MetadataRefreshService {
         if (context.getMetadataUpdateWrapper() != null && context.getMetadataUpdateWrapper().getMetadata() != null) {
             bookMetadataUpdater.setBookMetadata(context);
 
-            Book book = bookMapper.toBook(context.getBookEntity());
+            Book book = bookMapper.toBookWithDescription(context.getBookEntity(), true);
             
             BookLoreUser user = authenticationService.getAuthenticatedUser();
             if (user != null && book.getShelves() != null) {
@@ -413,6 +414,11 @@ public class MetadataRefreshService {
 
     private FetchMetadataRequest buildFetchMetadataRequestFromBook(Book book) {
         BookMetadata metadata = book.getMetadata();
+        if (metadata == null) {
+            return FetchMetadataRequest.builder()
+                    .bookId(book.getId())
+                    .build();
+        }
         String isbn = metadata.getIsbn13();
         if (isbn == null || isbn.isBlank()) {
             isbn = metadata.getIsbn10();
@@ -614,6 +620,10 @@ public class MetadataRefreshService {
             metadata.setComicvineId(existingMetadata.getComicvineId());
         }
 
+        if (metadataMap.containsKey(Comicvine) && metadataMap.get(Comicvine).getComicMetadata() != null) {
+            metadata.setComicMetadata(metadataMap.get(Comicvine).getComicMetadata());
+        }
+
         if (enabledFields.isLubimyczytacId()) {
             if (metadataMap.containsKey(Lubimyczytac)) {
                 metadata.setLubimyczytacId(metadataMap.get(Lubimyczytac).getLubimyczytacId());
@@ -666,7 +676,7 @@ public class MetadataRefreshService {
             if (refreshOptions.isMergeCategories()) {
                 metadata.setCategories(getAllCategories(metadataMap, fieldOptions.getCategories(), BookMetadata::getCategories));
             } else {
-                metadata.setCategories(resolveFieldAsList(metadataMap, fieldOptions.getCategories(), BookMetadata::getCategories));
+                metadata.setCategories(resolveFieldAsSet(metadataMap, fieldOptions.getCategories(), BookMetadata::getCategories));
             }
         } else if (isReplaceAll && existingMetadata != null) {
             metadata.setCategories(existingMetadata.getCategories());
@@ -678,6 +688,76 @@ public class MetadataRefreshService {
                 .collect(Collectors.toList());
         if (!allReviews.isEmpty()) {
             metadata.setBookReviews(allReviews);
+        }
+
+        if (existingMetadata != null) {
+            // Preserve lock states from existing metadata
+            metadata.setAllMetadataLocked(existingMetadata.getAllMetadataLocked());
+            metadata.setTitleLocked(existingMetadata.getTitleLocked());
+            metadata.setSubtitleLocked(existingMetadata.getSubtitleLocked());
+            metadata.setDescriptionLocked(existingMetadata.getDescriptionLocked());
+            metadata.setAuthorsLocked(existingMetadata.getAuthorsLocked());
+            metadata.setPublisherLocked(existingMetadata.getPublisherLocked());
+            metadata.setPublishedDateLocked(existingMetadata.getPublishedDateLocked());
+            metadata.setSeriesNameLocked(existingMetadata.getSeriesNameLocked());
+            metadata.setSeriesNumberLocked(existingMetadata.getSeriesNumberLocked());
+            metadata.setSeriesTotalLocked(existingMetadata.getSeriesTotalLocked());
+            metadata.setIsbn13Locked(existingMetadata.getIsbn13Locked());
+            metadata.setIsbn10Locked(existingMetadata.getIsbn10Locked());
+            metadata.setPageCountLocked(existingMetadata.getPageCountLocked());
+            metadata.setLanguageLocked(existingMetadata.getLanguageLocked());
+            metadata.setCoverLocked(existingMetadata.getCoverLocked());
+            metadata.setAudiobookCoverLocked(existingMetadata.getAudiobookCoverLocked());
+            metadata.setAsinLocked(existingMetadata.getAsinLocked());
+            metadata.setGoodreadsIdLocked(existingMetadata.getGoodreadsIdLocked());
+            metadata.setComicvineIdLocked(existingMetadata.getComicvineIdLocked());
+            metadata.setHardcoverIdLocked(existingMetadata.getHardcoverIdLocked());
+            metadata.setHardcoverBookIdLocked(existingMetadata.getHardcoverBookIdLocked());
+            metadata.setDoubanIdLocked(existingMetadata.getDoubanIdLocked());
+            metadata.setGoogleIdLocked(existingMetadata.getGoogleIdLocked());
+            metadata.setLubimyczytacIdLocked(existingMetadata.getLubimyczytacIdLocked());
+            metadata.setLubimyczytacRatingLocked(existingMetadata.getLubimyczytacRatingLocked());
+            metadata.setRanobedbIdLocked(existingMetadata.getRanobedbIdLocked());
+            metadata.setRanobedbRatingLocked(existingMetadata.getRanobedbRatingLocked());
+            metadata.setAudibleIdLocked(existingMetadata.getAudibleIdLocked());
+            metadata.setAudibleRatingLocked(existingMetadata.getAudibleRatingLocked());
+            metadata.setAudibleReviewCountLocked(existingMetadata.getAudibleReviewCountLocked());
+            metadata.setAmazonRatingLocked(existingMetadata.getAmazonRatingLocked());
+            metadata.setAmazonReviewCountLocked(existingMetadata.getAmazonReviewCountLocked());
+            metadata.setGoodreadsRatingLocked(existingMetadata.getGoodreadsRatingLocked());
+            metadata.setGoodreadsReviewCountLocked(existingMetadata.getGoodreadsReviewCountLocked());
+            metadata.setHardcoverRatingLocked(existingMetadata.getHardcoverRatingLocked());
+            metadata.setHardcoverReviewCountLocked(existingMetadata.getHardcoverReviewCountLocked());
+            metadata.setDoubanRatingLocked(existingMetadata.getDoubanRatingLocked());
+            metadata.setDoubanReviewCountLocked(existingMetadata.getDoubanReviewCountLocked());
+            metadata.setExternalUrlLocked(existingMetadata.getExternalUrlLocked());
+            metadata.setCategoriesLocked(existingMetadata.getCategoriesLocked());
+            metadata.setMoodsLocked(existingMetadata.getMoodsLocked());
+            metadata.setTagsLocked(existingMetadata.getTagsLocked());
+            metadata.setReviewsLocked(existingMetadata.getReviewsLocked());
+            metadata.setNarratorLocked(existingMetadata.getNarratorLocked());
+            metadata.setAbridgedLocked(existingMetadata.getAbridgedLocked());
+            metadata.setAgeRatingLocked(existingMetadata.getAgeRatingLocked());
+            metadata.setContentRatingLocked(existingMetadata.getContentRatingLocked());
+
+            // Fall back to existing values for fields not resolved from providers
+            if (metadata.getTitle() == null) metadata.setTitle(existingMetadata.getTitle());
+            if (metadata.getSubtitle() == null) metadata.setSubtitle(existingMetadata.getSubtitle());
+            if (metadata.getDescription() == null) metadata.setDescription(existingMetadata.getDescription());
+            if (metadata.getAuthors() == null) metadata.setAuthors(existingMetadata.getAuthors());
+            if (metadata.getPublisher() == null) metadata.setPublisher(existingMetadata.getPublisher());
+            if (metadata.getPublishedDate() == null) metadata.setPublishedDate(existingMetadata.getPublishedDate());
+            if (metadata.getSeriesName() == null) metadata.setSeriesName(existingMetadata.getSeriesName());
+            if (metadata.getSeriesNumber() == null) metadata.setSeriesNumber(existingMetadata.getSeriesNumber());
+            if (metadata.getSeriesTotal() == null) metadata.setSeriesTotal(existingMetadata.getSeriesTotal());
+            if (metadata.getIsbn13() == null) metadata.setIsbn13(existingMetadata.getIsbn13());
+            if (metadata.getIsbn10() == null) metadata.setIsbn10(existingMetadata.getIsbn10());
+            if (metadata.getLanguage() == null) metadata.setLanguage(existingMetadata.getLanguage());
+            if (metadata.getPageCount() == null) metadata.setPageCount(existingMetadata.getPageCount());
+            if (metadata.getThumbnailUrl() == null) metadata.setThumbnailUrl(existingMetadata.getThumbnailUrl());
+            if (metadata.getCategories() == null) metadata.setCategories(existingMetadata.getCategories());
+            if (metadata.getMoods() == null) metadata.setMoods(existingMetadata.getMoods());
+            if (metadata.getTags() == null) metadata.setTags(existingMetadata.getTags());
         }
 
         return metadata;
@@ -695,8 +775,16 @@ public class MetadataRefreshService {
         return resolveFieldWithProviders(metadataMap, fieldProvider, fieldValueExtractor::extract, Objects::nonNull);
     }
 
-    protected Set<String> resolveFieldAsList (Map < MetadataProvider, BookMetadata > metadataMap, MetadataRefreshOptions.FieldProvider fieldProvider, FieldValueExtractorList fieldValueExtractor){
-        return resolveFieldWithProviders(metadataMap, fieldProvider, fieldValueExtractor::extract, (value) -> value != null && !value.isEmpty());
+    protected List<String> resolveFieldAsList (Map < MetadataProvider, BookMetadata > metadataMap, MetadataRefreshOptions.FieldProvider fieldProvider, FieldValueExtractorList fieldValueExtractor){
+        Collection<String> result = resolveFieldWithProviders(metadataMap, fieldProvider, fieldValueExtractor::extract, (value) -> value != null && !value.isEmpty());
+        if (result == null) return null;
+        return result instanceof List<String> list ? list : new ArrayList<>(result);
+    }
+
+    protected Set<String> resolveFieldAsSet (Map < MetadataProvider, BookMetadata > metadataMap, MetadataRefreshOptions.FieldProvider fieldProvider, FieldValueExtractorList fieldValueExtractor){
+        Collection<String> result = resolveFieldWithProviders(metadataMap, fieldProvider, fieldValueExtractor::extract, (value) -> value != null && !value.isEmpty());
+        if (result == null) return null;
+        return result instanceof Set<String> set ? set : new HashSet<>(result);
     }
 
     private <T > T resolveFieldWithProviders(Map < MetadataProvider, BookMetadata > metadataMap, MetadataRefreshOptions.FieldProvider fieldProvider, Function < BookMetadata, T > extractor, Predicate < T > isValidValue) {
@@ -735,7 +823,7 @@ public class MetadataRefreshService {
 
         for (MetadataProvider provider : providers) {
             if (provider != null && metadataMap.containsKey(provider)) {
-                Set<String> extracted = fieldValueExtractor.extract(metadataMap.get(provider));
+                Collection<String> extracted = fieldValueExtractor.extract(metadataMap.get(provider));
                 if (extracted != null) {
                     uniqueCategories.addAll(extracted);
                 }
@@ -760,9 +848,6 @@ public class MetadataRefreshService {
     }
 
     private Set<Shelf> filterShelvesByUserId(Set<Shelf> shelves, Long userId) {
-        if (shelves == null) return Collections.emptySet();
-        return shelves.stream()
-                .filter(shelf -> userId.equals(shelf.getUserId()))
-                .collect(Collectors.toSet());
+        return BookUtils.filterShelvesByUserId(shelves, userId);
     }
 }

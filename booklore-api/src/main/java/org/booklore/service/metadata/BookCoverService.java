@@ -1,5 +1,7 @@
 package org.booklore.service.metadata;
 
+import lombok.AllArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.booklore.exception.ApiError;
 import org.booklore.model.dto.settings.MetadataPersistenceSettings;
 import org.booklore.model.entity.AuthorEntity;
@@ -20,9 +22,8 @@ import org.booklore.service.metadata.writer.MetadataWriter;
 import org.booklore.service.metadata.writer.MetadataWriterFactory;
 import org.booklore.util.BookCoverUtils;
 import org.booklore.util.FileService;
+import org.booklore.config.AppProperties;
 import org.booklore.util.SecurityContextVirtualThread;
-import lombok.AllArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -38,10 +39,12 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 @AllArgsConstructor
+@Transactional
 public class BookCoverService {
 
     private static final int BATCH_SIZE = 100;
 
+    private final AppProperties appProperties;
     private final BookRepository bookRepository;
     private final NotificationService notificationService;
     private final AppSettingService appSettingService;
@@ -66,7 +69,7 @@ public class BookCoverService {
      * Generate a custom cover for a single book.
      */
     public void generateCustomCover(long bookId) {
-        BookEntity bookEntity = bookRepository.findById(bookId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
+        BookEntity bookEntity = bookRepository.findByIdWithBookFiles(bookId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
 
         if (isCoverLocked(bookEntity)) {
             throw ApiError.METADATA_LOCKED.createException();
@@ -88,7 +91,7 @@ public class BookCoverService {
      */
     @Transactional
     public void updateCoverFromFile(Long bookId, MultipartFile file) {
-        BookEntity bookEntity = bookRepository.findById(bookId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
+        BookEntity bookEntity = bookRepository.findByIdWithBookFiles(bookId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
 
         if (isCoverLocked(bookEntity)) {
             throw ApiError.METADATA_LOCKED.createException();
@@ -106,7 +109,7 @@ public class BookCoverService {
      */
     @Transactional
     public void updateCoverFromUrl(Long bookId, String url) {
-        BookEntity bookEntity = bookRepository.findById(bookId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
+        BookEntity bookEntity = bookRepository.findByIdWithBookFiles(bookId).orElseThrow(() -> ApiError.BOOK_NOT_FOUND.createException(bookId));
 
         if (isCoverLocked(bookEntity)) {
             throw ApiError.METADATA_LOCKED.createException();
@@ -172,12 +175,12 @@ public class BookCoverService {
         var audiobookFile = bookEntity.getBookFiles().stream()
                 .filter(f -> f.getBookType() == BookFileType.AUDIOBOOK)
                 .findFirst()
-                .orElseThrow(ApiError.FAILED_TO_REGENERATE_COVER::createException);
+                .orElseThrow(() -> ApiError.FAILED_TO_REGENERATE_COVER.createException("no audiobook file found"));
 
         BookFileProcessor processor = processorRegistry.getProcessorOrThrow(audiobookFile.getBookType());
         boolean success = processor.generateAudiobookCover(bookEntity);
         if (!success) {
-            throw ApiError.FAILED_TO_REGENERATE_COVER.createException();
+            throw ApiError.FAILED_TO_REGENERATE_COVER.createException("no embedded cover image found in the audiobook file");
         }
         updateAudiobookCoverMetadata(bookEntity);
         bookRepository.save(bookEntity);
@@ -233,13 +236,13 @@ public class BookCoverService {
 
         BookFileEntity ebookFile = findEbookFile(bookEntity);
         if (ebookFile == null) {
-            throw ApiError.FAILED_TO_REGENERATE_COVER.createException();
+            throw ApiError.FAILED_TO_REGENERATE_COVER.createException("no ebook file found for the book");
         }
 
         BookFileProcessor processor = processorRegistry.getProcessorOrThrow(ebookFile.getBookType());
         boolean success = processor.generateCover(bookEntity, ebookFile);
         if (!success) {
-            throw ApiError.FAILED_TO_REGENERATE_COVER.createException();
+            throw ApiError.FAILED_TO_REGENERATE_COVER.createException("no embedded cover image found in the file");
         }
         updateBookCoverMetadata(bookEntity);
         bookRepository.save(bookEntity);
@@ -293,18 +296,20 @@ public class BookCoverService {
     }
 
     /**
-     * Regenerate covers for all books.
+     * Regenerate covers for all books, optionally only for books with missing covers.
      */
-    public void regenerateCovers() {
+    public void regenerateCovers(boolean missingOnly) {
         SecurityContextVirtualThread.runWithSecurityContext(() -> {
             try {
                 List<BookRegenerationInfo> books = bookQueryService.getAllFullBookEntities().stream()
                         .filter(book -> !isCoverLocked(book))
                         .filter(book -> book.getPrimaryBookFile() != null)
+                        .filter(book -> !missingOnly || book.getBookCoverHash() == null)
                         .map(book -> new BookRegenerationInfo(book.getId(), book.getMetadata().getTitle(), book.getPrimaryBookFile().getBookType(), false))
                         .toList();
                 int total = books.size();
-                notificationService.sendMessage(Topic.LOG, LogNotification.info("Started regenerating covers for " + total + " books"));
+                String label = missingOnly ? "missing" : "all";
+                notificationService.sendMessage(Topic.LOG, LogNotification.info("Started regenerating covers for " + total + " books (" + label + ")"));
 
                 int current = 1;
                 List<Long> refreshedIds = new ArrayList<>();
@@ -315,7 +320,7 @@ public class BookCoverService {
                         notificationService.sendMessage(Topic.LOG, LogNotification.info(progress + "Regenerating cover for: " + bookInfo.title()));
 
                         transactionTemplate.execute(status -> {
-                            bookRepository.findById(bookInfo.id()).ifPresent(book -> {
+                            bookRepository.findByIdWithBookFiles(bookInfo.id()).ifPresent(book -> {
                                 var primaryFile = book.getPrimaryBookFile();
                                 if (primaryFile == null) {
                                     log.warn("{}Skipping physical book ID {} ({}) - no file to regenerate cover from", progress, book.getId(), bookInfo.title());
@@ -368,7 +373,7 @@ public class BookCoverService {
                     notificationService.sendMessage(Topic.LOG, LogNotification.info(progress + "Updating cover for: " + bookInfo.title()));
 
                     transactionTemplate.execute(status -> {
-                        bookRepository.findById(bookInfo.id()).ifPresent(book -> {
+                        bookRepository.findByIdWithBookFiles(bookInfo.id()).ifPresent(book -> {
                             fileService.createThumbnailFromBytes(bookInfo.id(), coverImageBytes);
                             writeCoverToBookFile(book, (writer, b) -> writer.replaceCoverImageFromBytes(b, coverImageBytes));
                             updateBookCoverMetadata(book);
@@ -407,7 +412,7 @@ public class BookCoverService {
                     notificationService.sendMessage(Topic.LOG, LogNotification.info(progress + "Regenerating cover for: " + bookInfo.title()));
 
                     transactionTemplate.execute(status -> {
-                        bookRepository.findById(bookInfo.id()).ifPresent(book -> {
+                        bookRepository.findByIdWithBookFiles(bookInfo.id()).ifPresent(book -> {
                             BookFileProcessor processor = processorRegistry.getProcessorOrThrow(bookInfo.bookType());
                             boolean success = processor.generateCover(book);
 
@@ -449,7 +454,7 @@ public class BookCoverService {
                     notificationService.sendMessage(Topic.LOG, LogNotification.info(progress + "Generating custom cover for: " + bookInfo.title()));
 
                     transactionTemplate.execute(status -> {
-                        bookRepository.findById(bookInfo.id()).ifPresent(book -> {
+                        bookRepository.findByIdWithBookFiles(bookInfo.id()).ifPresent(book -> {
                             String title = book.getMetadata().getTitle();
                             String author = getAuthorNames(book);
                             byte[] coverBytes = coverImageGenerator.generateCover(title, author);
@@ -538,9 +543,11 @@ public class BookCoverService {
     }
 
     private void writeCoverToBookFile(BookEntity bookEntity, BiConsumer<MetadataWriter, BookEntity> writerAction) {
+        if (!appProperties.isLocalStorage()) {
+            return;
+        }
         var primaryFile = bookEntity.getPrimaryBookFile();
         if (primaryFile == null) {
-            // Physical book with no files - skip writing cover to file
             return;
         }
 
@@ -558,6 +565,9 @@ public class BookCoverService {
     }
 
     private void writeAudiobookCoverToFile(BookEntity bookEntity, BiConsumer<MetadataWriter, BookEntity> writerAction) {
+        if (!appProperties.isLocalStorage()) {
+            return;
+        }
         var audiobookFile = bookEntity.getBookFiles().stream()
                 .filter(f -> f.getBookType() == BookFileType.AUDIOBOOK)
                 .findFirst()

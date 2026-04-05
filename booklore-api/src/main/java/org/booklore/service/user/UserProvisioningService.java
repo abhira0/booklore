@@ -1,24 +1,28 @@
 package org.booklore.service.user;
 
+import org.springframework.transaction.annotation.Transactional;
+import lombok.AllArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.RandomStringUtils;
 import org.booklore.config.AppProperties;
 import org.booklore.exception.ApiError;
 import org.booklore.model.dto.UserCreateRequest;
 import org.booklore.model.dto.request.InitialUserRequest;
 import org.booklore.model.dto.settings.OidcAutoProvisionDetails;
-import org.booklore.model.entity.*;
-import org.booklore.model.enums.*;
+import org.booklore.model.entity.BookLoreUserEntity;
+import org.booklore.model.entity.LibraryEntity;
+import org.booklore.model.entity.UserPermissionsEntity;
+import org.booklore.model.enums.ProvisioningMethod;
 import org.booklore.repository.LibraryRepository;
 import org.booklore.repository.UserRepository;
 import org.booklore.service.appsettings.AppSettingService;
-import jakarta.transaction.Transactional;
-import lombok.AllArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
-import org.apache.commons.lang3.RandomStringUtils;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.util.*;
 import java.util.regex.Pattern;
+import org.booklore.model.enums.AuditAction;
+import org.booklore.service.audit.AuditService;
 
 @Slf4j
 @Service
@@ -31,6 +35,7 @@ public class UserProvisioningService {
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
     private final UserDefaultsService userDefaultsService;
     private final AppSettingService appSettingService;
+    private final AuditService auditService;
 
     public boolean isInitialUserAlreadyProvisioned() {
         return userRepository.count() > 0;
@@ -47,6 +52,7 @@ public class UserProvisioningService {
         user.setProvisioningMethod(ProvisioningMethod.LOCAL);
 
         UserPermissionsEntity perms = new UserPermissionsEntity();
+        perms.setUser(user);
         perms.setPermissionAdmin(true);
         perms.setPermissionUpload(true);
         perms.setPermissionDownload(true);
@@ -127,23 +133,29 @@ public class UserProvisioningService {
 
         if (request.getSelectedLibraries() != null && !request.getSelectedLibraries().isEmpty()) {
             List<LibraryEntity> libraries = libraryRepository.findAllById(request.getSelectedLibraries());
-            user.setLibraries(new ArrayList<>(libraries));
+            user.setLibraries(new HashSet<>(libraries));
         }
 
         createUser(user);
     }
 
     @Transactional
-    public BookLoreUserEntity provisionOidcUser(String username, String email, String name, OidcAutoProvisionDetails oidcAutoProvisionDetails) {
+    public BookLoreUserEntity provisionOidcUser(String username, String email, String name,
+                                                String oidcSubject, String oidcIssuer, String avatarUrl,
+                                                OidcAutoProvisionDetails oidcAutoProvisionDetails) {
         BookLoreUserEntity user = new BookLoreUserEntity();
         user.setUsername(username);
         user.setEmail(email);
         user.setName(name);
+        user.setOidcSubject(oidcSubject);
+        user.setOidcIssuer(oidcIssuer);
+        user.setAvatarUrl(avatarUrl);
         user.setDefaultPassword(false);
         user.setPasswordHash("OIDC_USER_" + UUID.randomUUID());
         user.setProvisioningMethod(ProvisioningMethod.OIDC);
 
         UserPermissionsEntity perms = new UserPermissionsEntity();
+        perms.setUser(user);
         List<String> defaultPermissions = oidcAutoProvisionDetails.getDefaultPermissions();
         if (defaultPermissions != null) {
             perms.setPermissionUpload(defaultPermissions.contains("permissionUpload"));
@@ -169,7 +181,7 @@ public class UserProvisioningService {
         List<Long> defaultLibraryIds = oidcAutoProvisionDetails.getDefaultLibraryIds();
         if (defaultLibraryIds != null && !defaultLibraryIds.isEmpty()) {
             List<LibraryEntity> libraries = libraryRepository.findAllById(defaultLibraryIds);
-            user.setLibraries(new ArrayList<>(libraries));
+            user.setLibraries(new HashSet<>(libraries));
         }
 
         return createUser(user);
@@ -251,10 +263,10 @@ public class UserProvisioningService {
 
         if (isAdmin) {
             List<LibraryEntity> libraries = libraryRepository.findAll();
-            user.setLibraries(new ArrayList<>(libraries));
+            user.setLibraries(new HashSet<>(libraries));
         } else if (oidcAutoProvisionDetails != null && oidcAutoProvisionDetails.getDefaultLibraryIds() != null && !oidcAutoProvisionDetails.getDefaultLibraryIds().isEmpty()) {
             List<LibraryEntity> libraries = libraryRepository.findAllById(oidcAutoProvisionDetails.getDefaultLibraryIds());
-            user.setLibraries(new ArrayList<>(libraries));
+            user.setLibraries(new HashSet<>(libraries));
         }
 
         return createUser(user);
@@ -264,6 +276,7 @@ public class UserProvisioningService {
         BookLoreUserEntity save = userRepository.save(user);
         userDefaultsService.addDefaultShelves(save);
         userDefaultsService.addDefaultSettings(save);
+        auditService.log(AuditAction.USER_CREATED, "User", save.getId(), "Created user: " + save.getUsername());
         return save;
     }
 }

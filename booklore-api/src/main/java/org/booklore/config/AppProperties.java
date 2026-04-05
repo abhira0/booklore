@@ -3,9 +3,7 @@ package org.booklore.config;
 import lombok.Getter;
 import lombok.Setter;
 import org.springframework.boot.context.properties.ConfigurationProperties;
-import org.springframework.stereotype.Component;
 
-@Component
 @ConfigurationProperties(prefix = "app")
 @Getter
 @Setter
@@ -14,9 +12,7 @@ public class AppProperties {
     private String bookdropFolder;
     private String version;
     private RemoteAuth remoteAuth;
-    private Swagger swagger = new Swagger();
     private Boolean forceDisableOidc = false;
-    private Telemetry telemetry = new Telemetry();
 
     /**
      * Type of disk storage where library files are stored.
@@ -25,6 +21,10 @@ public class AppProperties {
      * unreliable atomic operations that can cause data corruption or loss.
      */
     private String diskType = "LOCAL";
+
+    public boolean isLocalStorage() {
+        return "LOCAL".equalsIgnoreCase(diskType);
+    }
 
     @Getter
     @Setter
@@ -37,17 +37,5 @@ public class AppProperties {
         private String headerGroups;
         private String adminGroup;
         private String groupsDelimiter = "\\s+";  // Default to whitespace for backward compatibility
-    }
-
-    @Getter
-    @Setter
-    public static class Swagger {
-        private boolean enabled = true;
-    }
-
-    @Getter
-    @Setter
-    public static class Telemetry {
-        private String baseUrl = "https://telemetry.booklore.org";
     }
 }

@@ -1,7 +1,5 @@
 package org.booklore.service.metadata.parser;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.booklore.model.dto.AudiobookMetadata;
@@ -18,6 +16,8 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.select.Elements;
 import org.springframework.stereotype.Service;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.time.Duration;
@@ -25,6 +25,7 @@ import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -33,10 +34,10 @@ import java.util.stream.Collectors;
 @Slf4j
 @Service
 @AllArgsConstructor
-public class AudibleParser implements BookParser {
+public class AudibleParser implements BookParser, DetailedMetadataProvider {
 
+    private static final int COUNT_DETAILED_METADATA_TO_GET = 3;
     private static final long MIN_REQUEST_INTERVAL_MS = 1500;
-    private static final int MAX_DETAILED_RESULTS = 3;
     private static final String DEFAULT_DOMAIN = "com";
 
     private static final Pattern NON_ALPHANUMERIC_PATTERN = Pattern.compile("[^\\p{L}\\p{M}0-9]");
@@ -75,34 +76,33 @@ public class AudibleParser implements BookParser {
 
     @Override
     public List<BookMetadata> fetchMetadata(Book book, FetchMetadataRequest fetchMetadataRequest) {
-        List<String> audibleIds = Optional.ofNullable(getAudibleIds(book, fetchMetadataRequest))
-                .map(list -> list.stream()
-                        .limit(MAX_DETAILED_RESULTS)
-                        .collect(Collectors.toList()))
-                .orElse(new ArrayList<>());
-
-        if (audibleIds.isEmpty()) {
-            return null;
+        List<String> audibleIds = getAudibleIds(book, fetchMetadataRequest);
+        if (audibleIds == null || audibleIds.isEmpty()) {
+            return Collections.emptyList();
         }
-
-        List<BookMetadata> fetchedMetadata = new ArrayList<>();
-        for (String audibleId : audibleIds) {
-            if (audibleId == null || audibleId.isBlank()) {
-                log.debug("Skipping null or blank Audible ID.");
-                continue;
+        List<BookMetadata> results = new ArrayList<>();
+        for (int i = 0; i < audibleIds.size() && results.size() < COUNT_DETAILED_METADATA_TO_GET; i++) {
+            try {
+                if (i > 0) {
+                    Thread.sleep(ThreadLocalRandom.current().nextLong(500, 1501));
+                }
+                BookMetadata metadata = getBookMetadata(audibleIds.get(i));
+                if (metadata != null) {
+                    results.add(metadata);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (Exception e) {
+                log.error("Error fetching metadata for Audible ID: {}", audibleIds.get(i), e);
             }
-            BookMetadata metadata = getBookMetadata(audibleId);
-            if (metadata == null) {
-                log.debug("Skipping null metadata for Audible ID: {}", audibleId);
-                continue;
-            }
-            if (metadata.getTitle() == null || metadata.getTitle().isBlank()) {
-                log.debug("Skipping metadata with missing title for Audible ID: {}", audibleId);
-                continue;
-            }
-            fetchedMetadata.add(metadata);
         }
-        return fetchedMetadata;
+        return results;
+    }
+
+    @Override
+    public BookMetadata fetchDetailedMetadata(String audibleId) {
+        return getBookMetadata(audibleId);
     }
 
     private List<String> getAudibleIds(Book book, FetchMetadataRequest request) {
@@ -217,7 +217,7 @@ public class AudibleParser implements BookParser {
             }
         }
 
-        Set<String> authors = extractPersonNames(audiobookNode, "author");
+        List<String> authors = extractPersonNames(audiobookNode, "author");
         String narrator = extractFirstPersonName(audiobookNode, "readBy");
         String publisher = getJsonString(audiobookNode, "publisher");
         String description = getJsonString(audiobookNode, "description");
@@ -315,6 +315,7 @@ public class AudibleParser implements BookParser {
 
         return BookMetadata.builder()
                 .provider(MetadataProvider.Audible)
+                .asin(audibleId)
                 .audibleId(audibleId)
                 .title(title)
                 .subtitle(subtitle)
@@ -342,8 +343,8 @@ public class AudibleParser implements BookParser {
         return fieldNode.asText(null);
     }
 
-    private Set<String> extractPersonNames(JsonNode node, String field) {
-        Set<String> names = new HashSet<>();
+    private List<String> extractPersonNames(JsonNode node, String field) {
+        List<String> names = new ArrayList<>();
         if (node == null) return names;
 
         JsonNode fieldNode = node.path(field);
