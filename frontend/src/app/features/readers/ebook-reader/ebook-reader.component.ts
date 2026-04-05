@@ -34,6 +34,7 @@ import {EbookShortcutsHelpComponent} from './dialogs/shortcuts-help.component';
 import {TranslocoPipe} from '@jsverse/transloco';
 import {RelocateProgressData} from './state/progress.service';
 import {WakeLockService} from '../../../shared/service/wake-lock.service';
+import {SearchModalComponent} from './features/search/search-modal.component';
 
 @Component({
   selector: 'app-ebook-reader',
@@ -50,7 +51,8 @@ import {WakeLockService} from '../../../shared/service/wake-lock.service';
     TextSelectionPopupComponent,
     ReaderNoteDialogComponent,
     EbookShortcutsHelpComponent,
-    TranslocoPipe
+    TranslocoPipe,
+    SearchModalComponent
   ],
   schemas: [CUSTOM_ELEMENTS_SCHEMA],
   providers: [
@@ -133,6 +135,10 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
     );
   }
 
+  showSearchModal = false;
+  searchModalText = '';
+  searchModalMode: 'search' | 'dictionary' = 'search';
+
   get currentProgressData(): RelocateProgressData | null {
     return this.progressService.currentProgressData;
   }
@@ -148,6 +154,21 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
     this.sidebarService.showMetadata$
       .pipe(takeUntil(this.destroy$))
       .subscribe(() => this.showMetadata = true);
+
+    this.selectionService.searchModal$
+      .pipe(takeUntil(this.destroy$))
+      .subscribe(data => {
+        // Close any existing modal first to prevent duplicates
+        this.showSearchModal = false;
+
+        // Use setTimeout to ensure proper change detection cycle
+        setTimeout(() => {
+          this.searchModalText = data.text;
+          this.searchModalMode = data.mode;
+          this.showSearchModal = true;
+        }, 0);
+      });
+
 
     this.headerService.showControls$
       .pipe(takeUntil(this.destroy$))
@@ -252,10 +273,10 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
         }
 
         return this.stateService.initializeState(this.bookId, bookFileId!).pipe(
-          map(() => ({book, bookType, bookFileId}))
+          map(() => ({ book, bookType, bookFileId }))
         );
       }),
-      switchMap(({book, bookType, bookFileId}) => {
+      switchMap(({ book, bookType, bookFileId }) => {
         this.progressService.initialize(this.bookId, bookType, bookFileId);
         this.selectionService.initialize(this.bookId, this.destroy$);
         this.headerService.initialize(this.bookId, book.metadata?.title || '');

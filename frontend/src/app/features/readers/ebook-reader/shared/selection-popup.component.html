@@ -10,53 +10,59 @@
       <app-reader-icon name="copy" [size]="16"></app-reader-icon>
     </button>
 
-    <div class="divider"></div>
+  <div class="divider"></div>
 
     <button class="action-btn" (click)="onSearch()" [title]="t('searchInBook')">
       <app-reader-icon name="search" [size]="16"></app-reader-icon>
     </button>
 
-    <div class="divider"></div>
+  <div class="divider"></div>
 
-    <div class="annotation-container">
-      <button class="action-btn" [class.active]="showAnnotationOptions" (click)="toggleAnnotationOptions()" [title]="t('annotate')">
-        <app-reader-icon name="edit" [size]="16"></app-reader-icon>
-        <app-reader-icon name="chevron-down" class="chevron" [class.open]="showAnnotationOptions" [size]="10"></app-reader-icon>
-      </button>
+    <button class="action-btn" (click)="onGoogleSearch()" title="Search on Web">
+      <app-reader-icon name="globe" [size]="16"></app-reader-icon>
+    </button>
 
-      @if (showAnnotationOptions) {
-        <div class="annotation-options" [class.above]="!showBelow" [class.below]="showBelow">
-          <div class="style-buttons">
-            @for (style of styles; track style.value) {
-              <button
-                class="style-btn"
-                [class.selected]="selectedStyle === style.value"
-                [class.highlight-style]="style.value === 'highlight'"
-                [class.underline-style]="style.value === 'underline'"
-                [class.squiggly-style]="style.value === 'squiggly'"
-                [class.strikethrough-style]="style.value === 'strikethrough'"
-                [title]="style.label"
-                (click)="selectStyle(style.value)">
-                <span class="style-text">{{ style.icon }}</span>
-              </button>
-            }
-          </div>
-          <div class="color-buttons">
-            @for (color of colors; track color.value) {
-              <button
-                class="color-btn"
-                [style.--color]="color.value"
-                [class.selected]="selectedColor === color.value"
-                [title]="color.label"
-                (click)="selectColor(color.value)">
-              </button>
-            }
-          </div>
-        </div>
-      }
+  <div class="divider"></div>
+
+  <button class="action-btn" (click)="onDictionary()" title="Dictionary">
+    <app-reader-icon name="book" [size]="16"></app-reader-icon>
+  </button>
+
+  <div class="divider"></div>
+
+  <div class="annotation-container">
+    <button class="action-btn" [class.active]="showAnnotationOptions" (click)="toggleAnnotationOptions()"
+      [title]="t('annotate')">
+      <app-reader-icon name="edit" [size]="16"></app-reader-icon>
+      <app-reader-icon name="chevron-down" class="chevron" [class.open]="showAnnotationOptions"
+        [size]="10"></app-reader-icon>
+    </button>
+
+    @if (showAnnotationOptions) {
+    <div class="annotation-options" [class.above]="!showBelow" [class.below]="showBelow">
+      <div class="style-buttons">
+        @for (style of styles; track style.value) {
+        <button class="style-btn" [class.selected]="selectedStyle === style.value"
+          [class.highlight-style]="style.value === 'highlight'" [class.underline-style]="style.value === 'underline'"
+          [class.squiggly-style]="style.value === 'squiggly'"
+          [class.strikethrough-style]="style.value === 'strikethrough'" [title]="style.label"
+          (click)="selectStyle(style.value)">
+          <span class="style-text">{{ style.icon }}</span>
+        </button>
+        }
+      </div>
+      <div class="color-buttons">
+        @for (color of colors; track color.value) {
+        <button class="color-btn" [style.--color]="color.value" [class.selected]="selectedColor === color.value"
+          [title]="color.label" (click)="selectColor(color.value)">
+        </button>
+        }
+      </div>
     </div>
+    }
+  </div>
 
-    <div class="divider"></div>
+  <div class="divider"></div>
 
     <button class="action-btn" (click)="onNote()" [title]="t('addNote')">
       <app-reader-icon name="note" [size]="16"></app-reader-icon>

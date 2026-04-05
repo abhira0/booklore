@@ -66,7 +66,17 @@ export class ReaderSelectionService {
     this.annotations = annotations;
   }
 
-  handleTextSelected(detail: SelectionDetail, popupPosition?: { x: number; y: number; showBelow?: boolean }): void {
+  handleTextSelected(detail: SelectionDetail | null, popupPosition?: { x: number; y: number; showBelow?: boolean }): void {
+    // Handle dismiss (tap to clear selection)
+    if (!detail) {
+      this._visible = false;
+      this._overlappingAnnotationId = null;
+      this.currentSelection = null;
+      this.clearPreview();
+      this.emitState();
+      return;
+    }
+
     this.currentSelection = detail;
     this._overlappingAnnotationId = this.findOverlappingAnnotation(detail.cfi);
     this._visible = true;
@@ -108,6 +118,16 @@ export class ReaderSelectionService {
       this.clearPreview();
       this.viewManager.clearSelection();
       this.leftSidebarService.openWithSearch(action.searchText);
+      this.emitState();
+    } else if (action.type === 'google-search' && action.searchText) {
+      this.clearPreview();
+      this.viewManager.clearSelection();
+      this.openSearchModal(action.searchText, 'search');
+      this.emitState();
+    } else if (action.type === 'dictionary' && action.searchText) {
+      this.clearPreview();
+      this.viewManager.clearSelection();
+      this.openSearchModal(action.searchText, 'dictionary');
       this.emitState();
     } else if (action.type === 'delete' && action.annotationId) {
       this.clearPreview();
@@ -217,7 +237,7 @@ export class ReaderSelectionService {
       // Check if character ranges actually overlap
       // Two ranges [a, b] and [c, d] overlap if a < d AND c < b
       if (selectionRange.startOffset < annotationRange.endOffset &&
-          annotationRange.startOffset < selectionRange.endOffset) {
+        annotationRange.startOffset < selectionRange.endOffset) {
         return annotation.id;
       }
     }
@@ -275,6 +295,18 @@ export class ReaderSelectionService {
     const basePath = `${parentPath}${startNodePath}`;
 
     return { basePath, startOffset, endOffset };
+  }
+
+
+  /**
+   * Opens search modal with the given text and mode.
+   * Emits an event that the reader component listens to.
+   */
+  private searchModalSubject = new Subject<{ text: string; mode: 'search' | 'dictionary' }>();
+  public searchModal$ = this.searchModalSubject.asObservable();
+
+  private openSearchModal(searchText: string, mode: 'search' | 'dictionary'): void {
+    this.searchModalSubject.next({ text: searchText, mode });
   }
 
   private emitState(): void {
