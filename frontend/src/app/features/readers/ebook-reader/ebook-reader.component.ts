@@ -1,3 +1,4 @@
+<<<<<<< HEAD:frontend/src/app/features/readers/ebook-reader/ebook-reader.component.ts
 import {Component, CUSTOM_ELEMENTS_SCHEMA, effect, HostListener, inject, OnDestroy, OnInit} from '@angular/core';
 import {CommonModule} from '@angular/common';
 import {from, Observable, of, Subject, throwError} from 'rxjs';
@@ -34,6 +35,40 @@ import {EbookShortcutsHelpComponent} from './dialogs/shortcuts-help.component';
 import {TranslocoPipe} from '@jsverse/transloco';
 import {RelocateProgressData} from './state/progress.service';
 import {WakeLockService} from '../../../shared/service/wake-lock.service';
+=======
+import { Component, CUSTOM_ELEMENTS_SCHEMA, HostListener, inject, OnDestroy, OnInit } from '@angular/core';
+import { CommonModule } from '@angular/common';
+import { Observable, of, Subject, throwError } from 'rxjs';
+import { catchError, map, switchMap, takeUntil, tap } from 'rxjs/operators';
+import { MessageService } from 'primeng/api';
+import { ReaderLoaderService } from './core/loader.service';
+import { ReaderViewManagerService } from './core/view-manager.service';
+import { ReaderStateService } from './state/reader-state.service';
+import { ReaderStyleService } from './core/style.service';
+import { ReaderBookmarkService } from './features/bookmarks/bookmark.service';
+import { ReaderAnnotationHttpService } from './features/annotations/annotation.service';
+import { ReaderProgressService } from './state/progress.service';
+import { ReaderSelectionService } from './features/selection/selection.service';
+import { ReaderSidebarService } from './layout/sidebar/sidebar.service';
+import { ReaderLeftSidebarService } from './layout/panel/panel.service';
+import { ReaderHeaderService } from './layout/header/header.service';
+import { ReaderNoteService } from './features/notes/note.service';
+import { BookService } from '../../book/service/book.service';
+import { ActivatedRoute } from '@angular/router';
+import { Book, BookType } from '../../book/model/book.model';
+import { ReaderHeaderComponent } from './layout/header/header.component';
+import { ReaderSidebarComponent } from './layout/sidebar/sidebar.component';
+import { ReaderLeftSidebarComponent } from './layout/panel/panel.component';
+import { ReaderNavbarComponent } from './layout/footer/footer.component';
+import { ReaderSettingsDialogComponent } from './dialogs/settings-dialog.component';
+import { ReaderQuickSettingsComponent } from './layout/header/quick-settings.component';
+import { ReaderBookMetadataDialogComponent } from './dialogs/metadata-dialog.component';
+import { ReaderHeaderFooterVisibilityManager } from './shared/visibility.util';
+import { EpubCustomFontService } from './features/fonts/custom-font.service';
+import { TextSelectionAction, TextSelectionPopupComponent } from './shared/selection-popup.component';
+import { NoteDialogData, NoteDialogResult, ReaderNoteDialogComponent } from './dialogs/note-dialog.component';
+import { SearchModalComponent } from './features/search/search-modal.component';
+>>>>>>> parent of 1f052ce1 (Revert "feat(email): add format selection to email book dialog (#2650)"):booklore-ui/src/app/features/readers/ebook-reader/ebook-reader.component.ts
 
 @Component({
   selector: 'app-ebook-reader',
@@ -49,8 +84,12 @@ import {WakeLockService} from '../../../shared/service/wake-lock.service';
     ReaderNavbarComponent,
     TextSelectionPopupComponent,
     ReaderNoteDialogComponent,
+<<<<<<< HEAD:frontend/src/app/features/readers/ebook-reader/ebook-reader.component.ts
     EbookShortcutsHelpComponent,
     TranslocoPipe
+=======
+    SearchModalComponent
+>>>>>>> parent of 1f052ce1 (Revert "feat(email): add format selection to email book dialog (#2650)"):booklore-ui/src/app/features/readers/ebook-reader/ebook-reader.component.ts
   ],
   schemas: [CUSTOM_ELEMENTS_SCHEMA],
   providers: [
@@ -113,10 +152,18 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
   immersiveMode = false;
   private immersiveAutoHideTimer?: ReturnType<typeof setTimeout>;
 
+<<<<<<< HEAD:frontend/src/app/features/readers/ebook-reader/ebook-reader.component.ts
   readonly readerState = this.stateService.state;
   readonly selectionState = this.selectionService.state;
   readonly noteDialogState = this.noteService.dialogState;
   readonly isCurrentCfiBookmarked = this.headerService.isCurrentCfiBookmarked;
+=======
+  showSelectionPopup = false;
+  popupPosition = { x: 0, y: 0 };
+  showPopupBelow = false;
+  overlappingAnnotationId: number | null = null;
+  selectedText = '';
+>>>>>>> parent of 1f052ce1 (Revert "feat(email): add format selection to email book dialog (#2650)"):booklore-ui/src/app/features/readers/ebook-reader/ebook-reader.component.ts
 
   constructor() {
     effect(() => {
@@ -124,6 +171,7 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
       this.applyStyles();
     });
 
+<<<<<<< HEAD:frontend/src/app/features/readers/ebook-reader/ebook-reader.component.ts
     effect(
       () => {
         this.sidebarService.bookmarks();
@@ -134,6 +182,13 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
   }
 
   get currentProgressData(): RelocateProgressData | null {
+=======
+  showSearchModal = false;
+  searchModalText = '';
+  searchModalMode: 'search' | 'dictionary' = 'search';
+
+  get currentProgressData(): any {
+>>>>>>> parent of 1f052ce1 (Revert "feat(email): add format selection to email book dialog (#2650)"):booklore-ui/src/app/features/readers/ebook-reader/ebook-reader.component.ts
     return this.progressService.currentProgressData;
   }
 
@@ -149,6 +204,32 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
       .pipe(takeUntil(this.destroy$))
       .subscribe(() => this.showMetadata = true);
 
+<<<<<<< HEAD:frontend/src/app/features/readers/ebook-reader/ebook-reader.component.ts
+=======
+    this.noteService.dialogState$
+      .pipe(takeUntil(this.destroy$))
+      .subscribe(state => {
+        this.showNoteDialog = state.visible;
+        this.noteDialogData = state.data;
+      });
+
+    this.selectionService.searchModal$
+      .pipe(takeUntil(this.destroy$))
+      .subscribe(data => {
+        // Close any existing modal first to prevent duplicates
+        this.showSearchModal = false;
+
+        // Use setTimeout to ensure proper change detection cycle
+        setTimeout(() => {
+          this.searchModalText = data.text;
+          this.searchModalMode = data.mode;
+          this.showSearchModal = true;
+        }, 0);
+      });
+
+
+
+>>>>>>> parent of 1f052ce1 (Revert "feat(email): add format selection to email book dialog (#2650)"):booklore-ui/src/app/features/readers/ebook-reader/ebook-reader.component.ts
     this.headerService.showControls$
       .pipe(takeUntil(this.destroy$))
       .subscribe(() => this.showQuickSettings = true);
@@ -252,10 +333,10 @@ export class EbookReaderComponent implements OnInit, OnDestroy {
         }
 
         return this.stateService.initializeState(this.bookId, bookFileId!).pipe(
-          map(() => ({book, bookType, bookFileId}))
+          map(() => ({ book, bookType, bookFileId }))
         );
       }),
-      switchMap(({book, bookType, bookFileId}) => {
+      switchMap(({ book, bookType, bookFileId }) => {
         this.progressService.initialize(this.bookId, bookType, bookFileId);
         this.selectionService.initialize(this.bookId, this.destroy$);
         this.headerService.initialize(this.bookId, book.metadata?.title || '');

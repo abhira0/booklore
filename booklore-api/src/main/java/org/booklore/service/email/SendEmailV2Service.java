@@ -76,7 +76,10 @@ public class SendEmailV2Service {
         SecurityContextVirtualThread.runWithSecurityContext(() -> {
             try {
                 sendEmail(emailProvider, recipientEmail, book, bookFile);
+<<<<<<< HEAD
                 auditService.log(AuditAction.BOOK_SENT, "Book", book.getId(), "Sent book: " + bookTitle + " to " + recipientEmail);
+=======
+>>>>>>> parent of 1f052ce1 (Revert "feat(email): add format selection to email book dialog (#2650)")
                 String successMessage = "The book: " + bookTitle + " has been successfully sent to " + recipientEmail;
                 notificationService.sendMessage(Topic.LOG, LogNotification.info(successMessage));
                 log.info(successMessage);
@@ -96,7 +99,11 @@ public class SendEmailV2Service {
         helper.setTo(recipientEmail);
         helper.setSubject("Your Book from Booklore: " + book.getMetadata().getTitle());
         helper.setText(generateEmailBody(book.getMetadata().getTitle()));
+<<<<<<< HEAD
         File bookFile = FileUtils.getBookFullPath(book, bookFileEntity).toFile();
+=======
+        File bookFile = new File(FileUtils.getBookFullPath(book, bookFileEntity));
+>>>>>>> parent of 1f052ce1 (Revert "feat(email): add format selection to email book dialog (#2650)")
         helper.addAttachment(bookFile.getName(), bookFile);
         dynamicMailSender.send(message);
         log.info("Book sent successfully to {}", recipientEmail);
