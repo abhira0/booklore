@@ -9,9 +9,14 @@ import {DynamicDialogConfig, DynamicDialogRef} from 'primeng/dynamicdialog';
 import {MessageService} from 'primeng/api';
 import {EmailV2ProviderService} from '../../../settings/email-v2/email-v2-provider/email-v2-provider.service';
 import {EmailV2RecipientService} from '../../../settings/email-v2/email-v2-recipient/email-v2-recipient.service';
+<<<<<<< HEAD:frontend/src/app/features/book/components/book-sender/book-sender.component.ts
 import {Book} from '../../model/book.model';
 import {RadioButton} from 'primeng/radiobutton';
 import {TranslocoDirective, TranslocoService} from '@jsverse/transloco';
+=======
+import {Book, BookFile} from '../../model/book.model';
+import {RadioButton} from 'primeng/radiobutton';
+>>>>>>> parent of 1f052ce1 (Revert "feat(email): add format selection to email book dialog (#2650)"):booklore-ui/src/app/features/book/components/book-sender/book-sender.component.ts
 
 interface EmailableFile {
   id: number;
@@ -28,8 +33,12 @@ const LARGE_FILE_THRESHOLD_KB = 25 * 1024; // 25MB
     Button,
     Select,
     FormsModule,
+<<<<<<< HEAD:frontend/src/app/features/book/components/book-sender/book-sender.component.ts
     RadioButton,
     TranslocoDirective,
+=======
+    RadioButton
+>>>>>>> parent of 1f052ce1 (Revert "feat(email): add format selection to email book dialog (#2650)"):booklore-ui/src/app/features/book/components/book-sender/book-sender.component.ts
   ],
   templateUrl: './book-sender.component.html',
   styleUrls: ['./book-sender.component.scss']
