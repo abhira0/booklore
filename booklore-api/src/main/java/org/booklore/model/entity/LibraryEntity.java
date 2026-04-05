@@ -6,11 +6,11 @@ import org.booklore.model.dto.Sort;
 import org.booklore.model.enums.BookFileType;
 import org.booklore.model.enums.IconType;
 import org.booklore.model.enums.LibraryOrganizationMode;
+import org.booklore.model.enums.MetadataSource;
 import jakarta.persistence.*;
 import lombok.*;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.util.*;
 
 @Entity
 @Getter
@@ -30,14 +30,17 @@ public class LibraryEntity {
     @Convert(converter = SortConverter.class)
     private Sort sort;
 
-    @OneToMany(mappedBy = "library", orphanRemoval = true)
-    private List<BookEntity> bookEntities;
+    @OneToMany(mappedBy = "library", orphanRemoval = true, fetch = FetchType.LAZY)
+    @Builder.Default
+    private List<BookEntity> bookEntities = new ArrayList<>();
 
-    @OneToMany(mappedBy = "library", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
-    private List<LibraryPathEntity> libraryPaths;
+    @OneToMany(mappedBy = "library", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
+    @Builder.Default
+    private List<LibraryPathEntity> libraryPaths = new ArrayList<>();
 
-    @ManyToMany(mappedBy = "libraries")
-    private List<BookLoreUserEntity> users;
+    @ManyToMany(mappedBy = "libraries", fetch = FetchType.LAZY)
+    @Builder.Default
+    private Set<BookLoreUserEntity> users = new HashSet<>();
 
     private boolean watch;
 
@@ -63,5 +66,22 @@ public class LibraryEntity {
     @Column(name = "organization_mode")
     @Builder.Default
     private LibraryOrganizationMode organizationMode = LibraryOrganizationMode.AUTO_DETECT;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "metadata_source")
+    @Builder.Default
+    private MetadataSource metadataSource = MetadataSource.EMBEDDED;
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof LibraryEntity that)) return false;
+        return id != null && Objects.equals(id, that.id);
+    }
+
+    @Override
+    public int hashCode() {
+        return getClass().hashCode();
+    }
 
 }

@@ -4,6 +4,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.booklore.config.security.service.AuthenticationService;
+import org.booklore.exception.ApiError;
 import org.booklore.config.security.userdetails.OpdsUserDetails;
 import org.booklore.model.dto.Book;
 import org.booklore.model.dto.BookFile;
@@ -16,6 +17,7 @@ import org.springframework.stereotype.Service;
 
 import java.io.File;
 import java.time.format.DateTimeFormatter;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -472,7 +474,7 @@ public class OpdsFeedService {
 
         String queryString = request.getQueryString();
         if (queryString != null) {
-            java.util.Arrays.stream(queryString.split("&"))
+            Arrays.stream(queryString.split("&"))
                     .filter(param -> !param.startsWith("page=") && !param.startsWith("size="))
                     .forEach(param -> result.append(param).append("&"));
         }
@@ -671,31 +673,21 @@ public class OpdsFeedService {
 
                 if (hasValidFilePath(bookFile)) {
                     ArchiveUtils.ArchiveType type = ArchiveUtils.detectArchiveType(new File(bookFile.getFilePath()));
-                    // We only trust detection if it found something definite (not UNKNOWN)
                     if (type != ArchiveUtils.ArchiveType.UNKNOWN) {
                         yield switch (type) {
                             case RAR -> "application/vnd.comicbook-rar";
                             case ZIP -> "application/vnd.comicbook+zip";
                             case SEVEN_ZIP -> "application/x-7z-compressed";
-                            default -> "application/vnd.comicbook+zip"; // Should not happen given the if check
+                            default -> "application/vnd.comicbook+zip";
                         };
                     }
                 }
-
-                String lower = bookFile.getFileName().toLowerCase();
-                if (lower.endsWith(".cbr")) yield "application/vnd.comicbook-rar";
-                if (lower.endsWith(".cbz")) yield "application/vnd.comicbook+zip";
-                if (lower.endsWith(".cb7")) yield "application/x-7z-compressed";
-                if (lower.endsWith(".cbt")) yield "application/x-tar";
                 yield "application/vnd.comicbook+zip";
             }
             case AUDIOBOOK -> {
                 String lower = bookFile.getFileName().toLowerCase();
-                if (lower.endsWith(".m4b") || lower.endsWith(".m4a")) yield "audio/mp4";
                 if (lower.endsWith(".mp3")) yield "audio/mpeg";
-                if (lower.endsWith(".flac")) yield "audio/flac";
-                if (lower.endsWith(".ogg") || lower.endsWith(".opus")) yield "audio/ogg";
-                if (lower.endsWith(".aac")) yield "audio/aac";
+                if (lower.endsWith(".opus")) yield "audio/opus";
                 yield "audio/mp4";
             }
         };
@@ -750,9 +742,10 @@ public class OpdsFeedService {
 
     private Long getUserId() {
         OpdsUserDetails details = authenticationService.getOpdsUser();
-        return details != null && details.getOpdsUserV2() != null
-                ? details.getOpdsUserV2().getUserId()
-                : null;
+        if (details == null || details.getOpdsUserV2() == null) {
+            throw ApiError.FORBIDDEN.createException("OPDS authentication required");
+        }
+        return details.getOpdsUserV2().getUserId();
     }
 
     private OpdsSortOrder getSortOrder() {

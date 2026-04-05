@@ -12,6 +12,7 @@ import org.booklore.repository.BookRepository;
 import org.booklore.service.book.BookCreatorService;
 import org.booklore.service.metadata.MetadataMatchService;
 import org.booklore.service.metadata.extractor.EpubMetadataExtractor;
+import org.booklore.service.metadata.sidecar.SidecarMetadataWriter;
 import org.booklore.util.BookCoverUtils;
 import org.booklore.util.FileService;
 import org.booklore.util.FileUtils;
@@ -40,8 +41,9 @@ public class EpubProcessor extends AbstractFileProcessor implements BookFileProc
                          BookMapper bookMapper,
                          FileService fileService,
                          MetadataMatchService metadataMatchService,
+                         SidecarMetadataWriter sidecarMetadataWriter,
                          EpubMetadataExtractor epubMetadataExtractor) {
-        super(bookRepository, bookAdditionalFileRepository, bookCreatorService, bookMapper, fileService, metadataMatchService);
+        super(bookRepository, bookAdditionalFileRepository, bookCreatorService, bookMapper, fileService, metadataMatchService, sidecarMetadataWriter);
         this.epubMetadataExtractor = epubMetadataExtractor;
     }
 
@@ -49,7 +51,14 @@ public class EpubProcessor extends AbstractFileProcessor implements BookFileProc
     public BookEntity processNewFile(LibraryFile libraryFile) {
         BookEntity bookEntity = bookCreatorService.createShellBook(libraryFile, BookFileType.EPUB);
         setBookMetadata(bookEntity);
-        if (generateCover(bookEntity)) {
+        boolean coverGenerated = generateCover(bookEntity);
+        if (!coverGenerated) {
+            var folder = getBookFolderForCoverFallback(libraryFile);
+            if (folder != null) {
+                coverGenerated = generateCoverFromFolderImage(bookEntity, folder);
+            }
+        }
+        if (coverGenerated) {
             FileService.setBookCoverPath(bookEntity.getMetadata());
             bookEntity.setBookCoverHash(BookCoverUtils.generateCoverHash());
         }
@@ -64,7 +73,7 @@ public class EpubProcessor extends AbstractFileProcessor implements BookFileProc
     @Override
     public boolean generateCover(BookEntity bookEntity, BookFileEntity bookFile) {
         try {
-            File epubFile = new File(FileUtils.getBookFullPath(bookEntity, bookFile));
+            File epubFile = FileUtils.getBookFullPath(bookEntity, bookFile).toFile();
             byte[] coverData = epubMetadataExtractor.extractCover(epubFile);
 
             if (coverData == null) {
@@ -134,6 +143,8 @@ public class EpubProcessor extends AbstractFileProcessor implements BookFileProc
         metadata.setLubimyczytacRating(epubMetadata.getLubimyczytacRating());
         metadata.setRanobedbId(truncate(epubMetadata.getRanobedbId(), 100));
         metadata.setRanobedbRating(epubMetadata.getRanobedbRating());
+        metadata.setAgeRating(epubMetadata.getAgeRating());
+        metadata.setContentRating(truncate(epubMetadata.getContentRating(), 20));
 
         bookCreatorService.addAuthorsToBook(epubMetadata.getAuthors(), bookEntity);
 
@@ -157,5 +168,10 @@ public class EpubProcessor extends AbstractFileProcessor implements BookFileProc
                     .collect(Collectors.toSet());
             bookCreatorService.addTagsToBook(validTags, bookEntity);
         }
+
+        bookEntity.getBookFiles().stream()
+            .filter(bf -> bf.getBookType() == BookFileType.EPUB && bf.isBook())
+            .findFirst()
+            .ifPresent(ent -> ent.setFixedLayout(Boolean.TRUE.equals(epubMetadata.getIsFixedLayout())));
     }
 }

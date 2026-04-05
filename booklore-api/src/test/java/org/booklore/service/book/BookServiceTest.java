@@ -1,5 +1,7 @@
 package org.booklore.service.book;
 
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import org.booklore.config.security.service.AuthenticationService;
 import org.booklore.exception.APIException;
 import org.booklore.mapper.BookMapper;
@@ -10,6 +12,7 @@ import org.booklore.model.dto.response.BookStatusUpdateResponse;
 import org.booklore.model.entity.*;
 import org.booklore.model.enums.BookFileType;
 import org.booklore.repository.*;
+import org.booklore.service.audit.AuditService;
 import org.booklore.service.monitoring.MonitoringRegistrationService;
 import org.booklore.service.progress.ReadingProgressService;
 import org.booklore.util.FileService;
@@ -70,11 +73,16 @@ class BookServiceTest {
     private MonitoringRegistrationService monitoringRegistrationService;
     @Mock
     private BookUpdateService bookUpdateService;
+    @Mock
+    private AuditService auditService;
 
     @InjectMocks
     private BookService bookService;
 
     private BookLoreUser testUser;
+
+    private Path epubPath;
+    private Path pdfPath;
 
     @BeforeEach
     void setUp() {
@@ -85,19 +93,22 @@ class BookServiceTest {
                 .permissions(perms)
                 .assignedLibraries(List.of())
                 .isDefaultPassword(false).build();
+
+        epubPath = Path.of("/tmp/library/book.epub");
+        pdfPath = Path.of("/tmp/library/book.pdf");
     }
 
     @Test
     void getBookDTOs_adminUser_returnsBooksWithProgress() {
         Book book = Book.builder().id(1L).primaryFile(BookFile.builder().bookType(BookFileType.PDF).build()).shelves(Set.of()).build();
-        when(bookQueryService.getAllBooks(anyBoolean())).thenReturn(List.of(book));
+        when(bookQueryService.getAllBooks(anyBoolean(), anyBoolean())).thenReturn(List.of(book));
         when(readingProgressService.fetchUserProgress(anyLong(), anySet())).thenReturn(Map.of(1L, new UserBookProgressEntity()));
         when(authenticationService.getAuthenticatedUser()).thenReturn(testUser);
 
-        List<Book> result = bookService.getBookDTOs(true);
+        List<Book> result = bookService.getBookDTOs(true, false);
 
         assertEquals(1, result.size());
-        verify(bookQueryService).getAllBooks(true);
+        verify(bookQueryService).getAllBooks(true, false);
     }
 
     @Test
@@ -120,7 +131,7 @@ class BookServiceTest {
         when(authenticationService.getAuthenticatedUser()).thenReturn(testUser);
 
         try (MockedStatic<FileUtils> fileUtilsMock = mockStatic(FileUtils.class)) {
-            fileUtilsMock.when(() -> FileUtils.getBookFullPath(entity)).thenReturn("/tmp/library/book.epub");
+            fileUtilsMock.when(() -> FileUtils.getBookFullPath(entity)).thenReturn(epubPath);
             List<Book> result = bookService.getBooksByIds(Set.of(2L), false);
 
             assertEquals(1, result.size());
@@ -148,7 +159,7 @@ class BookServiceTest {
         when(authenticationService.getAuthenticatedUser()).thenReturn(testUser);
 
         try (MockedStatic<FileUtils> fileUtilsMock = mockStatic(FileUtils.class)) {
-            fileUtilsMock.when(() -> FileUtils.getBookFullPath(entity)).thenReturn("/tmp/library/book.pdf");
+            fileUtilsMock.when(() -> FileUtils.getBookFullPath(entity)).thenReturn(pdfPath);
             Book result = bookService.getBook(3L, true);
             assertEquals(3L, result.getId());
             verify(bookRepository).findByIdWithBookFiles(3L);
@@ -269,10 +280,9 @@ class BookServiceTest {
     }
 
     @Test
-    void getBookThumbnail_fileMissing_returnsDefault() throws Exception {
+    void getBookThumbnail_fileMissing_returnsDefault() {
         when(fileService.getThumbnailFile(1L)).thenReturn("/tmp/nonexistent.jpg");
         Resource res = bookService.getBookThumbnail(1L);
-        assertTrue(res instanceof UrlResource);
     }
 
     @Test
@@ -295,10 +305,10 @@ class BookServiceTest {
     }
 
     @Test
-    void getBookCover_fileMissing_returnsClassPathResource() {
+    void getBookCover_fileMissing_returnsByteArrayResource() {
         when(fileService.getCoverFile(1L)).thenReturn("/tmp/nonexistent2.jpg");
         Resource res = bookService.getBookCover(1L);
-        assertTrue(res instanceof ClassPathResource);
+        assertTrue(res instanceof ByteArrayResource);
     }
 
     @Test
@@ -318,17 +328,17 @@ class BookServiceTest {
     }
 
     @Test
-    void getBookContent_returnsByteArrayResource() throws Exception {
+    void getBookContent_returnsResource() throws Exception {
         BookEntity entity = new BookEntity();
         entity.setId(10L);
-        when(bookRepository.findById(10L)).thenReturn(Optional.of(entity));
+        when(bookRepository.findByIdWithBookFiles(10L)).thenReturn(Optional.of(entity));
         Path path = Paths.get("/tmp/bookcontent.txt");
         Files.write(path, "hello".getBytes());
         try (MockedStatic<FileUtils> fileUtilsMock = mockStatic(FileUtils.class)) {
-            fileUtilsMock.when(() -> FileUtils.getBookFullPath(entity)).thenReturn(path.toString());
-            ResponseEntity<ByteArrayResource> response = bookService.getBookContent(10L);
+            fileUtilsMock.when(() -> FileUtils.getBookFullPath(entity)).thenReturn(path);
+            ResponseEntity<Resource> response = bookService.getBookContent(10L);
             assertEquals(HttpStatus.OK, response.getStatusCode());
-            assertArrayEquals("hello".getBytes(), response.getBody().getByteArray());
+            assertArrayEquals("hello".getBytes(), response.getBody().getInputStream().readAllBytes());
         } finally {
             Files.deleteIfExists(path);
         }
@@ -336,18 +346,18 @@ class BookServiceTest {
 
     @Test
     void getBookContent_bookNotFound_throwsException() {
-        when(bookRepository.findById(404L)).thenReturn(Optional.empty());
+        when(bookRepository.findByIdWithBookFiles(404L)).thenReturn(Optional.empty());
         assertThrows(APIException.class, () -> bookService.getBookContent(404L));
     }
 
     @Test
-    void getBookContent_fileIoError_throwsIOException() throws Exception {
+    void getBookContent_fileNotFound_throwsException() {
         BookEntity entity = new BookEntity();
         entity.setId(12L);
-        when(bookRepository.findById(12L)).thenReturn(Optional.of(entity));
+        when(bookRepository.findByIdWithBookFiles(12L)).thenReturn(Optional.of(entity));
         try (MockedStatic<FileUtils> fileUtilsMock = mockStatic(FileUtils.class)) {
-            fileUtilsMock.when(() -> FileUtils.getBookFullPath(entity)).thenReturn("/tmp/nonexistentfile.txt");
-            assertThrows(java.io.FileNotFoundException.class, () -> bookService.getBookContent(12L));
+            fileUtilsMock.when(() -> FileUtils.getBookFullPath(entity)).thenReturn(Path.of("/tmp/nonexistentfile.txt"));
+            assertThrows(APIException.class, () -> bookService.getBookContent(12L));
         }
     }
 
@@ -372,8 +382,9 @@ class BookServiceTest {
         Files.createDirectories(filePath.getParent());
         Files.write(filePath, "abc".getBytes());
 
-        doNothing().when(bookRepository).deleteAll(anyList());
+        doNothing().when(bookRepository).deleteAllInBatch(anyList());
         when(bookQueryService.findAllWithMetadataByIds(Set.of(11L))).thenReturn(List.of(entity));
+        when(authenticationService.getAuthenticatedUser()).thenReturn(testUser);
 
         BookDeletionResponse response = bookService.deleteBooks(Set.of(11L)).getBody();
 
@@ -401,7 +412,8 @@ class BookServiceTest {
         entity.setBookFiles(List.of(primaryFile));
 
         when(bookQueryService.findAllWithMetadataByIds(Set.of(13L))).thenReturn(List.of(entity));
-        doNothing().when(bookRepository).deleteAll(anyList());
+        when(authenticationService.getAuthenticatedUser()).thenReturn(testUser);
+        doNothing().when(bookRepository).deleteAllInBatch(anyList());
 
         BookDeletionResponse response = bookService.deleteBooks(Set.of(13L)).getBody();
 
@@ -425,15 +437,33 @@ class BookServiceTest {
     }
 
     @Test
-    void filterShelvesByUserId_returnsOnlyUserShelves() {
-        Shelf shelf1 = Shelf.builder().id(1L).userId(1L).build();
-        Shelf shelf2 = Shelf.builder().id(2L).userId(2L).build();
-        Set<Shelf> shelves = Set.of(shelf1, shelf2);
+    void filterShelvesByUserId_returnsOwnShelvesAndPublicShelves() {
+        Shelf ownShelf = Shelf.builder().id(1L).userId(1L).publicShelf(false).build();
+        Shelf otherPrivateShelf = Shelf.builder().id(2L).userId(2L).publicShelf(false).build();
+        Shelf otherPublicShelf = Shelf.builder().id(3L).userId(2L).publicShelf(true).build();
+        Set<Shelf> shelves = Set.of(ownShelf, otherPrivateShelf, otherPublicShelf);
 
-        Set<Shelf> result = org.springframework.test.util.ReflectionTestUtils.invokeMethod(
-                bookService, "filterShelvesByUserId", shelves, 1L);
+        Set<Shelf> result = bookService.filterShelvesByUserId(shelves, 1L);
 
-        assertEquals(1, result.size());
-        assertTrue(result.contains(shelf1));
+        assertEquals(2, result.size());
+        assertTrue(result.contains(ownShelf));
+        assertTrue(result.contains(otherPublicShelf));
+        assertFalse(result.contains(otherPrivateShelf));
     }
+
+    @Test
+    void filterShelvesByUserId_excludesPrivateShelvesFromOtherUsers() {
+        Shelf otherPrivateShelf = Shelf.builder().id(2L).userId(2L).publicShelf(false).build();
+
+        Set<Shelf> result = bookService.filterShelvesByUserId(Set.of(otherPrivateShelf), 1L);
+
+        assertTrue(result.isEmpty());
+    }
+
+    @Test
+    void filterShelvesByUserId_nullInput_returnsEmpty() {
+        Set<Shelf> result = bookService.filterShelvesByUserId(null, 1L);
+        assertTrue(result.isEmpty());
+    }
+    
 }

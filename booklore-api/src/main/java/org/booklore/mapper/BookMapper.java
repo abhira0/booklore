@@ -15,7 +15,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
-@Mapper(componentModel = "spring", uses = {BookMetadataMapper.class, ShelfMapper.class, AdditionalFileMapper.class}, unmappedTargetPolicy = ReportingPolicy.IGNORE)
+@Mapper(componentModel = "spring", uses = {BookMetadataMapper.class, ShelfMapper.class, AdditionalFileMapper.class, ComicMetadataMapper.class}, unmappedTargetPolicy = ReportingPolicy.IGNORE)
 public interface BookMapper {
 
     @Mapping(source = "library.id", target = "libraryId")
@@ -38,11 +38,11 @@ public interface BookMapper {
     @Mapping(source = "bookFiles", target = "supplementaryFiles", qualifiedByName = "mapSupplementaryFiles")
     Book toBookWithDescription(BookEntity bookEntity, @Context boolean includeDescription);
 
-    default Set<String> mapAuthors(Set<AuthorEntity> authors) {
+    default List<String> mapAuthors(List<AuthorEntity> authors) {
         if (authors == null) return null;
         return authors.stream()
                 .map(AuthorEntity::getName)
-                .collect(Collectors.toSet());
+                .toList();
     }
 
     default Set<String> mapCategories(Set<CategoryEntity> categories) {

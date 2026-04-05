@@ -24,7 +24,6 @@ import org.booklore.service.fileprocessor.BookFileProcessorRegistry;
 import org.booklore.service.kobo.KoboAutoShelfService;
 import org.booklore.service.metadata.MetadataRefreshService;
 import org.booklore.service.monitoring.MonitoringRegistrationService;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Disabled;
@@ -42,6 +41,9 @@ import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionStatus;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -87,6 +89,8 @@ class BookDropServiceTest {
     private FileMovingHelper fileMovingHelper;
     @Mock
     private KoboAutoShelfService koboAutoShelfService;
+    @Mock
+    private PlatformTransactionManager transactionManager;
 
     @InjectMocks
     private BookDropService bookDropService;
@@ -122,6 +126,9 @@ class BookDropServiceTest {
         bookdropFile.setFileName("test-book.pdf");
 
         Files.createFile(tempDir.resolve("test-book.pdf"));
+
+        TransactionStatus txStatus = mock(TransactionStatus.class);
+        lenient().when(transactionManager.getTransaction(any())).thenReturn(txStatus);
     }
 
     @AfterEach
@@ -262,7 +269,7 @@ class BookDropServiceTest {
 
         BookEntity bookEntity = new BookEntity();
         bookEntity.setId(1L);
-        when(bookRepository.findById(1L)).thenReturn(Optional.of(bookEntity));
+        when(bookRepository.findByIdWithBookFiles(1L)).thenReturn(Optional.of(bookEntity));
 
         try (MockedStatic<Files> filesMock = mockStatic(Files.class, withSettings().lenient())) {
             filesMock.when(() -> Files.exists(any(Path.class))).thenReturn(true);
@@ -476,7 +483,7 @@ class BookDropServiceTest {
 
         BookEntity bookEntity = new BookEntity();
         bookEntity.setId(1L);
-        when(bookRepository.findById(1L)).thenReturn(Optional.of(bookEntity));
+        when(bookRepository.findByIdWithBookFiles(1L)).thenReturn(Optional.of(bookEntity));
         
         when(bookRepository.save(any())).thenAnswer(i -> i.getArguments()[0]);
 
@@ -594,7 +601,7 @@ class BookDropServiceTest {
 
         BookEntity bookEntity = new BookEntity();
         bookEntity.setId(1L);
-        when(bookRepository.findById(1L)).thenReturn(Optional.of(bookEntity));
+        when(bookRepository.findByIdWithBookFiles(1L)).thenReturn(Optional.of(bookEntity));
 
         doNothing().when(bookdropFileRepository).deleteById(any());
         doNothing().when(bookdropNotificationService).sendBookdropFileSummaryNotification();

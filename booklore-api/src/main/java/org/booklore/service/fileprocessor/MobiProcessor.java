@@ -12,6 +12,7 @@ import org.booklore.repository.BookRepository;
 import org.booklore.service.book.BookCreatorService;
 import org.booklore.service.metadata.MetadataMatchService;
 import org.booklore.service.metadata.extractor.MobiMetadataExtractor;
+import org.booklore.service.metadata.sidecar.SidecarMetadataWriter;
 import org.booklore.util.BookCoverUtils;
 import org.booklore.util.FileService;
 import org.booklore.util.FileUtils;
@@ -38,8 +39,9 @@ public class MobiProcessor extends AbstractFileProcessor implements BookFileProc
                          BookMapper bookMapper,
                          FileService fileService,
                          MetadataMatchService metadataMatchService,
+                         SidecarMetadataWriter sidecarMetadataWriter,
                          MobiMetadataExtractor mobiMetadataExtractor) {
-        super(bookRepository, bookAdditionalFileRepository, bookCreatorService, bookMapper, fileService, metadataMatchService);
+        super(bookRepository, bookAdditionalFileRepository, bookCreatorService, bookMapper, fileService, metadataMatchService, sidecarMetadataWriter);
         this.mobiMetadataExtractor = mobiMetadataExtractor;
     }
 
@@ -48,7 +50,14 @@ public class MobiProcessor extends AbstractFileProcessor implements BookFileProc
         BookFileType fileType = determineFileType(libraryFile.getFileName());
         BookEntity bookEntity = bookCreatorService.createShellBook(libraryFile, fileType);
         setBookMetadata(bookEntity);
-        if (generateCover(bookEntity)) {
+        boolean coverGenerated = generateCover(bookEntity);
+        if (!coverGenerated) {
+            var folder = getBookFolderForCoverFallback(libraryFile);
+            if (folder != null) {
+                coverGenerated = generateCoverFromFolderImage(bookEntity, folder);
+            }
+        }
+        if (coverGenerated) {
             FileService.setBookCoverPath(bookEntity.getMetadata());
             bookEntity.setBookCoverHash(BookCoverUtils.generateCoverHash());
         }
@@ -63,7 +72,7 @@ public class MobiProcessor extends AbstractFileProcessor implements BookFileProc
     @Override
     public boolean generateCover(BookEntity bookEntity, BookFileEntity bookFile) {
         try {
-            File mobiFile = new File(FileUtils.getBookFullPath(bookEntity, bookFile));
+            File mobiFile = FileUtils.getBookFullPath(bookEntity, bookFile).toFile();
             byte[] coverData = mobiMetadataExtractor.extractCover(mobiFile);
 
             if (coverData == null || coverData.length == 0) {

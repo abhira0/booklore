@@ -1,5 +1,7 @@
 package org.booklore.service.bookdrop;
 
+import lombok.AllArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.booklore.config.AppProperties;
 import org.booklore.exception.ApiError;
 import org.booklore.mapper.BookdropFileMapper;
@@ -32,14 +34,16 @@ import org.booklore.service.kobo.KoboAutoShelfService;
 import org.booklore.service.metadata.MetadataRefreshService;
 import org.booklore.service.monitoring.MonitoringRegistrationService;
 import org.booklore.util.FileUtils;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.AllArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.File;
 import java.io.IOException;
@@ -48,12 +52,7 @@ import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
 import java.time.Instant;
-import java.util.Comparator;
-import java.util.HashSet;
-import java.util.List;
-import java.util.Map;
-import java.util.Optional;
-import java.util.Set;
+import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -62,6 +61,7 @@ import java.util.stream.Stream;
 @Slf4j
 @AllArgsConstructor
 @Service
+@Transactional
 public class BookDropService {
 
     private final BookdropFileRepository bookdropFileRepository;
@@ -78,6 +78,7 @@ public class BookDropService {
     private final FileMovingHelper fileMovingHelper;
     private final MonitoringRegistrationService monitoringRegistrationService;
     private final KoboAutoShelfService koboAutoShelfService;
+    private final PlatformTransactionManager transactionManager;
 
     private static final int CHUNK_SIZE = 100;
 
@@ -470,24 +471,32 @@ public class BookDropService {
                         .orElseThrow(() -> ApiError.INVALID_FILE_FORMAT.createException("Unsupported file extension"))
                         .getType());
 
-        BookEntity bookEntity = bookRepository.findById(fileProcessResult.getBook().getId())
-                .orElseThrow(() -> ApiError.FILE_NOT_FOUND.createException("Book ID missing after import"));
+        // Post-processing runs in REQUIRES_NEW so it gets a fresh REPEATABLE_READ snapshot
+        // that can see the book committed by processFile()'s own REQUIRES_NEW transaction
+        TransactionTemplate newTx = new TransactionTemplate(transactionManager);
+        newTx.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        Long bookId = fileProcessResult.getBook().getId();
+        newTx.executeWithoutResult(status -> {
+            BookEntity bookEntity = bookRepository.findByIdWithBookFiles(bookId)
+                    .orElseThrow(() -> ApiError.FILE_NOT_FOUND.createException("Book ID missing after import"));
 
-        notificationService.sendMessage(Topic.BOOK_ADD, fileProcessResult.getBook());
-        MetadataUpdateContext context = MetadataUpdateContext.builder()
-                .bookEntity(bookEntity)
-                .metadataUpdateWrapper(MetadataUpdateWrapper.builder()
-                        .metadata(metadata)
-                        .build())
-                .updateThumbnail(metadata.getThumbnailUrl() != null)
-                .mergeCategories(false)
-                .replaceMode(MetadataReplaceMode.REPLACE_ALL)
-                .mergeMoods(true)
-                .mergeTags(true)
-                .build();
+            MetadataUpdateContext context = MetadataUpdateContext.builder()
+                    .bookEntity(bookEntity)
+                    .metadataUpdateWrapper(MetadataUpdateWrapper.builder()
+                            .metadata(metadata)
+                            .build())
+                    .updateThumbnail(metadata.getThumbnailUrl() != null)
+                    .mergeCategories(false)
+                    .replaceMode(MetadataReplaceMode.REPLACE_WHEN_PROVIDED)
+                    .mergeMoods(true)
+                    .mergeTags(true)
+                    .build();
 
-        metadataRefreshService.updateBookMetadata(context);
-        koboAutoShelfService.autoAddBookToKoboShelves(bookEntity.getId());
+            metadataRefreshService.updateBookMetadata(context);
+            koboAutoShelfService.autoAddBookToKoboShelves(bookEntity.getId());
+
+            notificationService.sendMessage(Topic.BOOK_ADD, fileProcessResult.getBook());
+        });
 
         cleanupBookdropData(bookdropFile);
 
@@ -642,4 +651,3 @@ public class BookDropService {
     private record FileProcessingContext(Long libraryId, Long pathId, BookMetadata metadata) {
     }
 }
-

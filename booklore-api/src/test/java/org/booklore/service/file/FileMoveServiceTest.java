@@ -17,6 +17,7 @@ import org.booklore.repository.BookAdditionalFileRepository;
 import org.booklore.repository.BookRepository;
 import org.booklore.repository.LibraryRepository;
 import org.booklore.service.NotificationService;
+import org.booklore.service.metadata.sidecar.SidecarMetadataWriter;
 import org.booklore.service.monitoring.MonitoringRegistrationService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -52,6 +53,7 @@ class FileMoveServiceTest {
     @Mock private NotificationService notificationService;
     @Mock private EntityManager entityManager;
     @Mock private org.springframework.transaction.support.TransactionTemplate transactionTemplate;
+    @Mock private SidecarMetadataWriter sidecarMetadataWriter;
 
     private FileMoveService service;
     private LibraryEntity library;
@@ -62,9 +64,10 @@ class FileMoveServiceTest {
                                 LibraryRepository libraryRepository, FileMoveHelper fileMoveHelper,
                                 MonitoringRegistrationService monitoringRegistrationService, LibraryMapper libraryMapper,
                                 BookMapper bookMapper, NotificationService notificationService, EntityManager entityManager,
-                                org.springframework.transaction.support.TransactionTemplate transactionTemplate) {
+                                org.springframework.transaction.support.TransactionTemplate transactionTemplate,
+                                SidecarMetadataWriter sidecarMetadataWriter) {
             super(appProperties, bookRepository, bookFileRepository, libraryRepository, fileMoveHelper,
-                    monitoringRegistrationService, libraryMapper, bookMapper, notificationService, entityManager, transactionTemplate);
+                    monitoringRegistrationService, libraryMapper, bookMapper, notificationService, entityManager, transactionTemplate, sidecarMetadataWriter);
         }
 
         @Override
@@ -75,7 +78,7 @@ class FileMoveServiceTest {
 
     @BeforeEach
     void setUp() {
-        when(appProperties.getDiskType()).thenReturn("LOCAL");
+        when(appProperties.isLocalStorage()).thenReturn(true);
         
         // Mock simple execution for transaction template
         doAnswer(invocation -> {
@@ -85,7 +88,7 @@ class FileMoveServiceTest {
         }).when(transactionTemplate).executeWithoutResult(any());
 
         service = spy(new TestableFileMoveService(appProperties, bookRepository, bookFileRepository, libraryRepository,
-                fileMoveHelper, monitoringRegistrationService, libraryMapper, bookMapper, notificationService, entityManager, transactionTemplate));
+                fileMoveHelper, monitoringRegistrationService, libraryMapper, bookMapper, notificationService, entityManager, transactionTemplate, sidecarMetadataWriter));
 
         library = new LibraryEntity();
         library.setId(1L);
@@ -1106,6 +1109,29 @@ class FileMoveServiceTest {
 
             // Both source and target libraries should be re-registered
             verify(monitoringRegistrationService, times(2)).registerLibrary(any());
+        }
+    }
+
+    @Nested
+    @DisplayName("NetworkStorageGating")
+    class NetworkStorageGating {
+
+        @Test
+        @DisplayName("bulkMoveFiles throws IllegalStateException on network storage")
+        void bulkMoveFiles_networkStorage_throwsIllegalStateException() {
+            when(appProperties.isLocalStorage()).thenReturn(false);
+            when(appProperties.getDiskType()).thenReturn("NETWORK");
+
+            FileMoveRequest request = new FileMoveRequest();
+            FileMoveRequest.Move move = new FileMoveRequest.Move();
+            move.setBookId(100L);
+            move.setTargetLibraryId(2L);
+            move.setTargetLibraryPathId(20L);
+            request.setMoves(List.of(move));
+
+            org.assertj.core.api.Assertions.assertThatThrownBy(() -> service.bulkMoveFiles(request))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("File move operations are only supported on local storage");
         }
     }
 }

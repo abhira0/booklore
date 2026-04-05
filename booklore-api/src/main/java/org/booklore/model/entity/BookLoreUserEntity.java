@@ -3,10 +3,12 @@ package org.booklore.model.entity;
 import jakarta.persistence.*;
 import lombok.*;
 import org.booklore.model.enums.ProvisioningMethod;
+import org.hibernate.Hibernate;
+import org.hibernate.annotations.BatchSize;
 
 import java.time.LocalDateTime;
 import java.util.HashSet;
-import java.util.List;
+import java.util.Objects;
 import java.util.Set;
 
 @Getter
@@ -41,35 +43,50 @@ public class BookLoreUserEntity {
     @Enumerated(EnumType.STRING)
     private ProvisioningMethod provisioningMethod;
 
+    @Column(name = "oidc_subject")
+    private String oidcSubject;
+
+    @Column(name = "oidc_issuer", length = 512)
+    private String oidcIssuer;
+
+    @Column(name = "avatar_url", length = 1024)
+    private String avatarUrl;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
-    @OneToOne(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true)
+    @OneToOne(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     private UserPermissionsEntity permissions;
 
+    @BatchSize(size = 20)
     @OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     @Builder.Default
     private Set<ShelfEntity> shelves = new HashSet<>();
 
-    @ManyToMany(fetch = FetchType.EAGER)
+    @BatchSize(size = 20)
+    @ManyToMany(fetch = FetchType.LAZY)
     @JoinTable(
             name = "user_library_mapping",
             joinColumns = @JoinColumn(name = "user_id"),
             inverseJoinColumns = @JoinColumn(name = "library_id")
     )
-    private List<LibraryEntity> libraries;
+    @Builder.Default
+    private Set<LibraryEntity> libraries = new HashSet<>();
 
-    @OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.EAGER)
+    @BatchSize(size = 20)
+    @OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     @Builder.Default
     private Set<UserSettingEntity> settings = new HashSet<>();
 
-    @OneToOne(mappedBy = "bookLoreUser", cascade = CascadeType.ALL, orphanRemoval = true)
+    @OneToOne(mappedBy = "bookLoreUser", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     private KoreaderUserEntity koreaderUser;
 
+    @BatchSize(size = 20)
     @OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     @Builder.Default
     private Set<ReadingSessionEntity> readingSessions = new HashSet<>();
 
+    @BatchSize(size = 20)
     @OneToMany(mappedBy = "user", cascade = CascadeType.ALL, orphanRemoval = true, fetch = FetchType.LAZY)
     @Builder.Default
     private Set<UserContentRestrictionEntity> contentRestrictions = new HashSet<>();
@@ -77,5 +94,18 @@ public class BookLoreUserEntity {
     @PrePersist
     public void prePersist() {
         this.createdAt = LocalDateTime.now();
+    }
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (o == null || Hibernate.getClass(this) != Hibernate.getClass(o)) return false;
+        BookLoreUserEntity that = (BookLoreUserEntity) o;
+        return id != null && Objects.equals(id, that.id);
+    }
+
+    @Override
+    public int hashCode() {
+        return Hibernate.getClass(this).hashCode();
     }
 }

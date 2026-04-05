@@ -1,5 +1,6 @@
 package org.booklore.service.metadata.parser;
 
+import lombok.extern.slf4j.Slf4j;
 import org.booklore.model.dto.Book;
 import org.booklore.model.dto.BookMetadata;
 import org.booklore.model.dto.request.FetchMetadataRequest;
@@ -8,12 +9,10 @@ import org.booklore.model.dto.settings.MetadataProviderSettings;
 import org.booklore.model.enums.MetadataProvider;
 import org.booklore.service.appsettings.AppSettingService;
 import org.booklore.util.BookUtils;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import lombok.extern.slf4j.Slf4j;
 import org.jsoup.Jsoup;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.web.util.UriComponentsBuilder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -47,11 +46,6 @@ public class GoogleParser implements BookParser {
     private final HttpClient httpClient;
     private static final String GOOGLE_BOOKS_API_URL = "https://www.googleapis.com/books/v1/volumes";
     private final AtomicLong lastRequestTime = new AtomicLong(0);
-
-    @Autowired
-    public GoogleParser(ObjectMapper objectMapper, AppSettingService appSettingService) {
-        this(objectMapper, appSettingService, HttpClient.newHttpClient());
-    }
 
     public GoogleParser(ObjectMapper objectMapper, AppSettingService appSettingService, HttpClient httpClient) {
         this.objectMapper = objectMapper;
@@ -392,15 +386,15 @@ public class GoogleParser implements BookParser {
         return WHITESPACE_PATTERN.matcher(title.trim()).replaceAll(" ");
     }
 
-    private Set<String> cleanAuthors(Set<String> authors) {
+    private List<String> cleanAuthors(List<String> authors) {
         if (authors == null || authors.isEmpty()) {
-            return Set.of();
+            return List.of();
         }
         return authors.stream()
                 .filter(Objects::nonNull)
                 .filter(author -> !author.isBlank())
                 .map(String::trim)
-                .collect(Collectors.toCollection(LinkedHashSet::new));
+                .toList();
     }
 
     private Set<String> cleanCategories(Set<String> categories) {

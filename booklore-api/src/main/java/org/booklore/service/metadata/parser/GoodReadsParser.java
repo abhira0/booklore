@@ -20,6 +20,8 @@ import org.springframework.boot.configurationprocessor.json.JSONObject;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
+import java.net.URI;
+import java.net.URISyntaxException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -27,6 +29,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.*;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -34,12 +37,13 @@ import java.util.regex.Pattern;
 @Slf4j
 @Service
 @AllArgsConstructor
-public class GoodReadsParser implements BookParser {
+public class GoodReadsParser implements BookParser, DetailedMetadataProvider {
 
     private static final String BASE_SEARCH_URL = "https://www.goodreads.com/search?q=";
     private static final String BASE_BOOK_URL = "https://www.goodreads.com/book/show/";
     private static final String BASE_ISBN_URL = "https://www.goodreads.com/book/isbn/";
     private static final int COUNT_DETAILED_METADATA_TO_GET = 3;
+    private static final int COUNT_DETAILED_METADATA_TO_GET_RETRY = 2;
     private static final Pattern WHITESPACE_PATTERN = Pattern.compile("\\s+");
     private static final Pattern BOOK_SHOW_ID_PATTERN = Pattern.compile("/book/show/(\\d+)");
 
@@ -61,6 +65,24 @@ public class GoodReadsParser implements BookParser {
                 log.warn("GoodReads: Failed to parse details for existing ID: {}, falling back to search", existingGoodreadsId);
             } catch (Exception e) {
                 log.warn("GoodReads: Error fetching existing ID {}: {}, falling back to search", existingGoodreadsId, e.getMessage());
+            }
+        }
+
+        String isbn = ParserUtils.cleanIsbn(fetchMetadataRequest.getIsbn());
+        if (isbn != null && !isbn.isBlank()) {
+            log.info("GoodReads: Trying ISBN lookup: {}", isbn);
+            try {
+                Document doc = fetchDoc(BASE_ISBN_URL + isbn);
+                String goodreadsId = extractGoodreadsIdFromOgUrl(doc);
+                if (goodreadsId != null) {
+                    BookMetadata metadata = parseBookDetails(doc, goodreadsId);
+                    if (metadata != null) {
+                        return metadata;
+                    }
+                }
+                log.info("GoodReads: ISBN lookup returned no results, falling back to title search");
+            } catch (Exception e) {
+                log.warn("GoodReads: ISBN lookup failed: {}, falling back to title search", e.getMessage());
             }
         }
 
@@ -90,23 +112,37 @@ public class GoodReadsParser implements BookParser {
         }
     }
 
+    private String extractGoodreadsIdFromOgUrl(Document doc) {
+        String ogUrl = Optional.ofNullable(doc.selectFirst("meta[property=og:url]"))
+                .map(e -> e.attr("content"))
+                .orElse(null);
+        if (ogUrl == null || ogUrl.isBlank()) {
+            return null;
+        }
+        try {
+            String path = new URI(ogUrl).getPath();
+            if (path == null || path.isBlank()) {
+                return null;
+            }
+            String id = path.substring(path.lastIndexOf('/') + 1);
+            return id.isBlank() ? null : id;
+        } catch (URISyntaxException e) {
+            log.warn("GoodReads: Could not parse og:url '{}': {}", ogUrl, e.getMessage());
+            return null;
+        }
+    }
+
     @Override
     public List<BookMetadata> fetchMetadata(Book book, FetchMetadataRequest fetchMetadataRequest) {
         String isbn = ParserUtils.cleanIsbn(fetchMetadataRequest.getIsbn());
         if (isbn != null && !isbn.isBlank()) {
-            log.info("Goodreads Query URL (ISBN): " + BASE_ISBN_URL + "{}", isbn);
+            log.info("Goodreads Query URL (ISBN): {}{}", BASE_ISBN_URL, isbn);
             Document doc = fetchDoc(BASE_ISBN_URL + isbn);
-            String ogUrl = Optional.ofNullable(doc.selectFirst("meta[property=og:url]"))
-                    .map(e -> e.attr("content"))
-                    .orElse(null);
-
-            if (ogUrl != null && !ogUrl.isBlank()) {
-                String goodreadsId = ogUrl.substring(ogUrl.lastIndexOf('/') + 1);
-                if (!goodreadsId.isBlank()) {
-                    BookMetadata metadata = parseBookDetails(doc, goodreadsId);
-                    if (metadata != null) {
-                        return List.of(metadata);
-                    }
+            String goodreadsId = extractGoodreadsIdFromOgUrl(doc);
+            if (goodreadsId != null) {
+                BookMetadata metadata = parseBookDetails(doc, goodreadsId);
+                if (metadata != null) {
+                    return List.of(metadata);
                 }
             }
         }
@@ -114,7 +150,26 @@ public class GoodReadsParser implements BookParser {
         List<BookMetadata> previews = fetchMetadataPreviews(book, fetchMetadataRequest).stream()
                 .limit(COUNT_DETAILED_METADATA_TO_GET)
                 .toList();
-        return fetchMetadataUsingPreviews(previews);
+        List<BookMetadata> results = fetchMetadataUsingPreviews(previews);
+
+        if (results.isEmpty()
+                && fetchMetadataRequest.getTitle() != null && !fetchMetadataRequest.getTitle().isBlank()
+                && fetchMetadataRequest.getAuthor() != null && !fetchMetadataRequest.getAuthor().isBlank()) {
+            log.info("GoodReads: No results with title+author, retrying with title only.");
+            FetchMetadataRequest titleOnlyRequest = FetchMetadataRequest.builder()
+                    .bookId(fetchMetadataRequest.getBookId())
+                    .providers(fetchMetadataRequest.getProviders())
+                    .isbn(fetchMetadataRequest.getIsbn())
+                    .title(fetchMetadataRequest.getTitle())
+                    .asin(fetchMetadataRequest.getAsin())
+                    .build();
+            previews = fetchMetadataPreviews(book, titleOnlyRequest).stream()
+                    .limit(COUNT_DETAILED_METADATA_TO_GET_RETRY)
+                    .toList();
+            results = fetchMetadataUsingPreviews(previews);
+        }
+
+        return results;
     }
 
     private List<BookMetadata> fetchMetadataUsingPreviews(List<BookMetadata> previews) {
@@ -127,7 +182,7 @@ public class GoodReadsParser implements BookParser {
                 if (detailedMetadata != null) {
                     fetchedMetadata.add(detailedMetadata);
                 }
-                Thread.sleep(Duration.ofSeconds(2));
+                Thread.sleep(ThreadLocalRandom.current().nextLong(500, 1501));
             } catch (Exception e) {
                 log.error("Error fetching metadata for book: {}", preview.getGoodreadsId(), e);
             }
@@ -173,7 +228,7 @@ public class GoodReadsParser implements BookParser {
         String contributorKey = findKeyByPrefix(keySet, "Contributor:kca");
         String contributorName = getJsonStringField(apolloStateJson, contributorKey, "name");
         if (contributorName != null) {
-            builder.authors(Set.of(contributorName));
+            builder.authors(List.of(contributorName));
         }
     }
 
@@ -396,6 +451,9 @@ public class GoodReadsParser implements BookParser {
     }
 
     private LocalDate convertToLocalDate(String timestamp) {
+        if (timestamp == null || timestamp.isBlank() || "null".equals(timestamp)) {
+            return null;
+        }
         try {
             long millis = Long.parseLong(timestamp);
             return Instant.ofEpochMilli(millis)
@@ -455,7 +513,7 @@ public class GoodReadsParser implements BookParser {
             String queryAuthor = request.getAuthor();
 
             for (Element previewBook : previewBooks) {
-                Set<String> authors = extractAuthorsPreview(previewBook);
+                List<String> authors = extractAuthorsPreview(previewBook);
 
                 if (queryAuthor != null && !queryAuthor.isBlank()) {
                     List<String> queryAuthorTokens = List.of(WHITESPACE_PATTERN.split(queryAuthor.toLowerCase()));
@@ -481,6 +539,8 @@ public class GoodReadsParser implements BookParser {
                         .goodreadsId(String.valueOf(extractGoodReadsIdPreview(previewBook)))
                         .title(extractTitlePreview(previewBook))
                         .authors(authors)
+                        .provider(MetadataProvider.GoodReads)
+                        .thumbnailUrl(extractThumbnailPreview(previewBook))
                         .build();
                 metadataPreviews.add(previewMetadata);
             }
@@ -523,8 +583,8 @@ public class GoodReadsParser implements BookParser {
         return null;
     }
 
-    private Set<String> extractAuthorsPreview(Element book) {
-        Set<String> authors = new HashSet<>();
+    private List<String> extractAuthorsPreview(Element book) {
+        List<String> authors = new ArrayList<>();
         try {
             Elements authorsElement = book.select("a.authorName");
             for (Element authorElement : authorsElement) {
@@ -543,6 +603,33 @@ public class GoodReadsParser implements BookParser {
             return link != null ? link.attr("title") : null;
         } catch (Exception e) {
             log.warn("Error extracting title: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private String extractThumbnailPreview(Element book) {
+        try {
+            Element img = book.selectFirst("img");
+            if (img != null) {
+                String src = img.attr("src");
+                if (!src.isBlank()) {
+                    return src;
+                }
+            }
+        } catch (Exception e) {
+            log.warn("Error extracting thumbnail: {}", e.getMessage());
+        }
+        return null;
+    }
+
+    @Override
+    public BookMetadata fetchDetailedMetadata(String goodreadsId) {
+        log.info("GoodReads: Fetching detailed metadata for ID: {}", goodreadsId);
+        try {
+            Document document = fetchDoc(BASE_BOOK_URL + goodreadsId);
+            return parseBookDetails(document, goodreadsId);
+        } catch (Exception e) {
+            log.error("Error fetching detailed metadata for GoodReads ID: {}", goodreadsId, e);
             return null;
         }
     }

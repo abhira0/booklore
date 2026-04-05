@@ -1,17 +1,17 @@
 package org.booklore.config.security.filter;
 
-import org.booklore.config.security.userdetails.UserAuthenticationDetails;
-import org.booklore.mapper.custom.BookLoreUserTransformer;
-import org.booklore.model.dto.BookLoreUser;
-import org.booklore.model.entity.UserPermissionsEntity;
-import org.booklore.repository.KoboUserSettingsRepository;
-import org.booklore.repository.UserRepository;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.booklore.config.security.userdetails.UserAuthenticationDetails;
+import org.booklore.mapper.custom.BookLoreUserTransformer;
+import org.booklore.model.dto.BookLoreUser;
+import org.booklore.model.entity.UserPermissionsEntity;
+import org.booklore.repository.KoboUserSettingsRepository;
+import org.booklore.repository.UserRepository;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.GrantedAuthority;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
@@ -53,16 +53,16 @@ public class KoboAuthFilter extends OncePerRequestFilter {
 
         var userTokenOpt = koboUserSettingsRepository.findByToken(token);
         if (userTokenOpt.isEmpty()) {
-            log.warn("Invalid KOBO token: {}", token);
+            log.warn("Invalid KOBO token");
             response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Invalid KOBO token");
             return;
         }
 
         var userToken = userTokenOpt.get();
-        var userOpt = userRepository.findById(userToken.getUserId());
+        var userOpt = userRepository.findByIdWithDetails(userToken.getUserId());
 
         if (userOpt.isEmpty()) {
-            log.warn("User not found for token: {}", token);
+            log.warn("User not found for KOBO token");
             response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "User not found");
             return;
         }

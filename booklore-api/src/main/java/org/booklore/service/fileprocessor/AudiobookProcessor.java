@@ -1,5 +1,6 @@
 package org.booklore.service.fileprocessor;
 
+import lombok.extern.slf4j.Slf4j;
 import org.booklore.exception.ApiError;
 import org.booklore.mapper.BookMapper;
 import org.booklore.model.dto.AudiobookMetadata;
@@ -14,11 +15,12 @@ import org.booklore.repository.BookRepository;
 import org.booklore.service.book.BookCreatorService;
 import org.booklore.service.metadata.MetadataMatchService;
 import org.booklore.service.metadata.extractor.AudiobookMetadataExtractor;
+import org.booklore.service.metadata.sidecar.SidecarMetadataWriter;
 import org.booklore.util.BookCoverUtils;
 import org.booklore.util.FileService;
 import org.booklore.util.FileUtils;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -32,6 +34,7 @@ import static org.booklore.util.FileService.truncate;
 
 @Slf4j
 @Service
+@Transactional
 public class AudiobookProcessor extends AbstractFileProcessor implements BookFileProcessor {
 
     private final AudiobookMetadataExtractor audiobookMetadataExtractor;
@@ -42,8 +45,9 @@ public class AudiobookProcessor extends AbstractFileProcessor implements BookFil
                               BookMapper bookMapper,
                               FileService fileService,
                               MetadataMatchService metadataMatchService,
+                              SidecarMetadataWriter sidecarMetadataWriter,
                               AudiobookMetadataExtractor audiobookMetadataExtractor) {
-        super(bookRepository, bookAdditionalFileRepository, bookCreatorService, bookMapper, fileService, metadataMatchService);
+        super(bookRepository, bookAdditionalFileRepository, bookCreatorService, bookMapper, fileService, metadataMatchService, sidecarMetadataWriter);
         this.audiobookMetadataExtractor = audiobookMetadataExtractor;
     }
 
@@ -51,7 +55,14 @@ public class AudiobookProcessor extends AbstractFileProcessor implements BookFil
     public BookEntity processNewFile(LibraryFile libraryFile) {
         BookEntity bookEntity = bookCreatorService.createShellBook(libraryFile, BookFileType.AUDIOBOOK);
         setBookMetadata(bookEntity, libraryFile.isFolderBased());
-        if (generateCover(bookEntity, libraryFile.isFolderBased())) {
+        boolean coverGenerated = generateCover(bookEntity, libraryFile.isFolderBased());
+        if (!coverGenerated) {
+            var folder = getBookFolderForCoverFallback(libraryFile);
+            if (folder != null) {
+                coverGenerated = generateAudiobookCoverFromFolderImage(bookEntity, folder);
+            }
+        }
+        if (coverGenerated) {
             bookEntity.getMetadata().setAudiobookCoverUpdatedOn(Instant.now());
             bookEntity.setAudiobookCoverHash(BookCoverUtils.generateCoverHash());
         }
@@ -149,7 +160,7 @@ public class AudiobookProcessor extends AbstractFileProcessor implements BookFil
                     .map(java.nio.file.Path::toFile)
                     .orElse(null);
         } else {
-            return new File(FileUtils.getBookFullPath(bookEntity));
+            return FileUtils.getBookFullPath(bookEntity).toFile();
         }
     }
 
@@ -231,7 +242,7 @@ public class AudiobookProcessor extends AbstractFileProcessor implements BookFil
         setAudiobookTechnicalMetadata(bookEntity, audioMetadata);
     }
 
-    private void setAudiobookTechnicalMetadata(BookEntity bookEntity, BookMetadata audioMetadata) {
+    public void setAudiobookTechnicalMetadata(BookEntity bookEntity, BookMetadata audioMetadata) {
         AudiobookMetadata audiobookDto = audioMetadata.getAudiobookMetadata();
         if (audiobookDto == null) {
             return;

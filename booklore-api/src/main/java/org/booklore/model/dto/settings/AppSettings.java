@@ -26,7 +26,6 @@ public class AppSettings {
     private boolean remoteAuthEnabled;
     private boolean metadataDownloadOnBookdrop;
     private boolean oidcEnabled;
-    private boolean telemetryEnabled;
     private OidcProviderDetails oidcProviderDetails;
     private OidcAutoProvisionDetails oidcAutoProvisionDetails;
     private MetadataProviderSettings metadataProviderSettings;
@@ -36,5 +35,8 @@ public class AppSettings {
     private KoboSettings koboSettings;
     private CoverCroppingSettings coverCroppingSettings;
     private MetadataProviderSpecificFields metadataProviderSpecificFields;
+    private Integer oidcSessionDurationHours;
+    private String oidcGroupSyncMode;
+    private boolean oidcForceOnlyMode;
     private String diskType;
 }

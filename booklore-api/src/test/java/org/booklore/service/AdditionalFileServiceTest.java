@@ -2,10 +2,11 @@ package org.booklore.service;
 
 import org.booklore.mapper.AdditionalFileMapper;
 import org.booklore.model.dto.BookFile;
-import org.booklore.model.entity.BookFileEntity;
 import org.booklore.model.entity.BookEntity;
+import org.booklore.model.entity.BookFileEntity;
 import org.booklore.model.entity.LibraryPathEntity;
 import org.booklore.repository.BookAdditionalFileRepository;
+import org.booklore.repository.BookRepository;
 import org.booklore.service.file.AdditionalFileService;
 import org.booklore.service.monitoring.MonitoringRegistrationService;
 import org.junit.jupiter.api.BeforeEach;
@@ -37,6 +38,9 @@ class AdditionalFileServiceTest {
 
     @Mock
     private BookAdditionalFileRepository additionalFileRepository;
+
+    @Mock
+    private BookRepository bookRepository;
 
     @Mock
     private AdditionalFileMapper additionalFileMapper;
@@ -175,6 +179,7 @@ class AdditionalFileServiceTest {
             verify(monitoringRegistrationService).unregisterSpecificPath(parentPath);
             filesMock.verify(() -> Files.deleteIfExists(fileEntity.getFullFilePath()));
             verify(additionalFileRepository).delete(fileEntity);
+            verify(bookRepository, never()).save(any());
         }
     }
 
@@ -194,6 +199,7 @@ class AdditionalFileServiceTest {
             verify(monitoringRegistrationService).unregisterSpecificPath(parentPath);
             filesMock.verify(() -> Files.deleteIfExists(fileEntity.getFullFilePath()));
             verify(additionalFileRepository).delete(fileEntity);
+            verify(bookRepository, never()).save(any());
         }
     }
 
@@ -264,7 +270,7 @@ class AdditionalFileServiceTest {
 
             assertEquals(HttpStatus.OK, result.getStatusCode());
             assertNotNull(result.getBody());
-            assertTrue(result.getHeaders().containsKey(HttpHeaders.CONTENT_DISPOSITION));
+            assertNotNull(result.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION));
             assertTrue(result.getHeaders().getFirst(HttpHeaders.CONTENT_DISPOSITION).contains("test-file.pdf"));
             assertEquals(MediaType.APPLICATION_OCTET_STREAM, result.getHeaders().getContentType());
 

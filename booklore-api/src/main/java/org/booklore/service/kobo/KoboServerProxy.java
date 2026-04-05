@@ -1,14 +1,12 @@
 package org.booklore.service.kobo;
 
+import jakarta.servlet.http.HttpServletRequest;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.booklore.model.dto.BookloreSyncToken;
 import org.booklore.model.dto.kobo.KoboHeaders;
 import org.booklore.util.RequestUtils;
 import org.booklore.util.kobo.BookloreSyncTokenGenerator;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import jakarta.servlet.http.HttpServletRequest;
-import lombok.RequiredArgsConstructor;
-import lombok.extern.slf4j.Slf4j;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpHeaders;
@@ -17,6 +15,9 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 import org.springframework.web.server.ResponseStatusException;
+import org.springframework.web.util.UriComponentsBuilder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -33,14 +34,15 @@ import java.util.regex.Pattern;
 public class KoboServerProxy {
 
     private static final Pattern KOBO_API_PREFIX_PATTERN = Pattern.compile("^/api/kobo/[^/]+");
+    private final String KOBO_BOOK_IMAGE_CDN_URL = "https://cdn.kobo.com/book-images/{ImageId}/{Width}/{Height}/{IsGreyscale}/image.jpg";
     private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofMinutes(1)).build();
     private final ObjectMapper objectMapper;
     private final BookloreSyncTokenGenerator bookloreSyncTokenGenerator;
 
     private static final Set<String> HEADERS_OUT_INCLUDE = Set.of(
             HttpHeaders.AUTHORIZATION.toLowerCase(),
+            HttpHeaders.AUTHORIZATION,
             HttpHeaders.USER_AGENT,
-            HttpHeaders.ACCEPT,
             HttpHeaders.ACCEPT_LANGUAGE
     );
 
@@ -67,23 +69,11 @@ public class KoboServerProxy {
         return executeProxyRequest(request, body, path, includeSyncToken, syncToken);
     }
 
-    public ResponseEntity<Resource> proxyExternalUrl(String url) {
-        try {
-            HttpRequest request = HttpRequest.newBuilder()
-                    .uri(URI.create(url))
-                    .GET()
-                    .build();
-
-            HttpResponse<byte[]> response = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
-
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.IMAGE_JPEG);
-
-            return new ResponseEntity<>(new ByteArrayResource(response.body()), headers, HttpStatus.valueOf(response.statusCode()));
-        } catch (Exception e) {
-            log.error("Failed to proxy external Kobo CDN URL", e);
-            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "Failed to fetch image", e);
-        }
+    public URI getKoboCDNCoverUri(String imageId, int width, int height, boolean isGreyscale) {
+        return UriComponentsBuilder.fromUriString(KOBO_BOOK_IMAGE_CDN_URL)
+                .encode()
+                .buildAndExpand(imageId, width, height, isGreyscale)
+                .toUri();
     }
 
     private ResponseEntity<JsonNode> executeProxyRequest(HttpServletRequest request, Object body, String path, boolean includeSyncToken, BookloreSyncToken syncToken) {
@@ -104,7 +94,8 @@ public class KoboServerProxy {
                     .uri(uri)
                     .timeout(Duration.ofMinutes(1))
                     .method(request.getMethod(), HttpRequest.BodyPublishers.ofString(bodyString))
-                    .header(HttpHeaders.CONTENT_TYPE, "application/json");
+                    .header(HttpHeaders.CONTENT_TYPE, "application/json")
+                    .header(HttpHeaders.ACCEPT, "application/json");
 
             Collections.list(request.getHeaderNames()).forEach(headerName -> {
                 if (!HEADERS_OUT_EXCLUDE.contains(headerName.toLowerCase()) &&
@@ -128,11 +119,11 @@ public class KoboServerProxy {
             HttpHeaders responseHeaders = new HttpHeaders();
             response.headers().map().forEach((key, values) -> {
                 if (isKoboHeader(key)) {
-                    responseHeaders.put(key, values);
+                    responseHeaders.addAll(key, values);
                 }
             });
 
-            if (responseHeaders.containsKey(KoboHeaders.X_KOBO_SYNCTOKEN) && includeSyncToken && syncToken != null) {
+            if (responseHeaders.getFirst(KoboHeaders.X_KOBO_SYNCTOKEN) != null && includeSyncToken && syncToken != null) {
                 String koboToken = responseHeaders.getFirst(KoboHeaders.X_KOBO_SYNCTOKEN);
                 if (koboToken != null) {
                     BookloreSyncToken updated = BookloreSyncToken.builder()

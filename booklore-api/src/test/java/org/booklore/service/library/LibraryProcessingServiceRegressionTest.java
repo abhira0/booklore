@@ -1,13 +1,15 @@
 package org.booklore.service.library;
 
+import jakarta.persistence.EntityManager;
+import org.booklore.model.dto.settings.LibraryFile;
 import org.booklore.model.entity.BookEntity;
 import org.booklore.model.entity.LibraryEntity;
 import org.booklore.model.entity.LibraryPathEntity;
 import org.booklore.repository.BookAdditionalFileRepository;
+import org.booklore.repository.BookRepository;
 import org.booklore.repository.LibraryRepository;
 import org.booklore.service.NotificationService;
 import org.booklore.task.options.RescanLibraryContext;
-import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -31,6 +33,8 @@ class LibraryProcessingServiceRegressionTest {
     @Mock
     private LibraryRepository libraryRepository;
     @Mock
+    private BookRepository bookRepository;
+    @Mock
     private NotificationService notificationService;
     @Mock
     private BookAdditionalFileRepository bookAdditionalFileRepository;
@@ -53,6 +57,7 @@ class LibraryProcessingServiceRegressionTest {
     void setUp() {
         libraryProcessingService = new LibraryProcessingService(
                 libraryRepository,
+                bookRepository,
                 notificationService,
                 bookAdditionalFileRepository,
                 fileAsBookProcessor,
@@ -87,14 +92,16 @@ class LibraryProcessingServiceRegressionTest {
 
         libraryEntity.setBookEntities(List.of(filelessBook));
 
-        when(libraryRepository.findById(libraryId)).thenReturn(Optional.of(libraryEntity));
-        when(libraryFileHelper.getLibraryFiles(libraryEntity)).thenReturn(List.of(
-            org.booklore.model.dto.settings.LibraryFile.builder()
+        when(libraryRepository.findByIdWithPaths(libraryId)).thenReturn(Optional.of(libraryEntity));
+        when(bookRepository.findAllByLibraryIdForRescan(libraryId)).thenReturn(List.of(filelessBook));
+        when(libraryFileHelper.getAllLibraryFiles(libraryEntity)).thenReturn(List.of(
+            LibraryFile.builder()
                 .libraryPathEntity(pathEntity)
                 .fileName("other.epub")
                 .fileSubPath("")
                 .build()
         ));
+        when(libraryFileHelper.filterByAllowedFormats(anyList(), any())).thenAnswer(inv -> inv.getArgument(0));
         when(bookAdditionalFileRepository.findByLibraryId(libraryId)).thenReturn(Collections.emptyList());
         when(bookGroupingService.groupForRescan(anyList(), any(LibraryEntity.class)))
                 .thenReturn(new BookGroupingService.GroupingResult(Collections.emptyMap(), Collections.emptyMap()));
