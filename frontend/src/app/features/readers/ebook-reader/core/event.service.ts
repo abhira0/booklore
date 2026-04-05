@@ -62,6 +62,7 @@ export type ViewEvent =
   | { type: 'draw-annotation'; detail: DrawAnnotationEventDetail }
   | { type: 'show-annotation'; detail?: unknown }
   | { type: 'text-selected'; detail: TextSelection; popupPosition: PopupPosition }
+  | { type: 'text-selected'; detail: null }
   | { type: 'toggle-fullscreen' }
   | { type: 'toggle-shortcuts-help' }
   | { type: 'escape-pressed' }
