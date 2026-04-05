@@ -114,12 +114,12 @@ export class BookDialogHelperService {
     });
   }
 
-  openCustomSendDialog(book: Book): DynamicDialogRef | null {
+  openCustomSendDialog(bookId: number): DynamicDialogRef | null {
     return this.openDialog(BookSenderComponent, {
       showHeader: false,
       styleClass: `${DialogSize.SM} ${DialogStyle.MINIMAL}`,
       data: {
-        book: book,
+        bookId: bookId,
       },
     });
   }
